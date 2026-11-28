@@ -61,6 +61,12 @@ namespace Mezon.Net.Sdk
             remove => _engine.UserClanRemovedEvent -= value;
         }
 
+        public event Func<UserClanRemovedEventData, Task> UserClanRemovedData
+        {
+            add => _engine.UserClanRemovedDataEvent += value;
+            remove => _engine.UserClanRemovedDataEvent -= value;
+        }
+
         public event Func<UserChannelAddedEventData, Task> UserChannelAdded
         {
             add => _engine.UserChannelAddedEvent += value;

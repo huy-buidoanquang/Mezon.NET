@@ -259,7 +259,12 @@ namespace Mezon.Net.Sdk
             }
         }
 
+        public string? AgentLastEventId => _agentManager?.LastEventId;
+
         public Task ConnectAgentSseAsync(CancellationToken cancellationToken = default)
+            => ConnectAgentSseAsync(initialLastEventId: null, cancellationToken);
+
+        public Task ConnectAgentSseAsync(string? initialLastEventId, CancellationToken cancellationToken = default)
         {
             if (string.IsNullOrWhiteSpace(Options.AgentEventUrl))
             {
@@ -267,7 +272,16 @@ namespace Mezon.Net.Sdk
                     "AgentEventUrl is not configured. Set MezonClientOptions.AgentEventUrl to your agent SSE base URL.");
             }
 
-            _agentManager ??= new AgentSseManager(Options.AgentEventUrl, Options.BotId, Options.Token, maxReconnectAttempts: 0);
+            var idleSeconds = Math.Clamp(Options.AgentSseIdleTimeoutSeconds, 1, 3600);
+            _agentManager ??= new AgentSseManager(
+                Options.AgentEventUrl,
+                Options.BotId,
+                Options.Token,
+                httpClient: null,
+                maxReconnectAttempts: 0,
+                reconnectDelayMs: AgentSseManager.DefaultReconnectDelayMs,
+                idleTimeout: TimeSpan.FromSeconds(idleSeconds),
+                initialLastEventId: initialLastEventId);
             if (System.Threading.Interlocked.Exchange(ref _agentEventsHooked, 1) == 0)
             {
                 _agentManager.MessageReceived += async evt =>

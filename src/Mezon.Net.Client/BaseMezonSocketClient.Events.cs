@@ -21,6 +21,13 @@ namespace Mezon.Net.Client
         }
         internal readonly AsyncEvent<Func<Task>> _userClanRemovedEvent = new AsyncEvent<Func<Task>>();
 
+        public event Func<UserClanRemovedEventData, Task> UserClanRemovedDataEvent
+        {
+            add { _userClanRemovedDataEvent.Add(value); }
+            remove { _userClanRemovedDataEvent.Remove(value); }
+        }
+        internal readonly AsyncEvent<Func<UserClanRemovedEventData, Task>> _userClanRemovedDataEvent = new AsyncEvent<Func<UserClanRemovedEventData, Task>>();
+
         public event Func<Task> ClanUpdatedEvent
         {
             add { _clanUpdatedEvent.Add(value); }

@@ -1,4 +1,5 @@
 using System;
+using System.Diagnostics;
 using System.Net.Http;
 using System.Text;
 using System.Threading;
@@ -10,31 +11,69 @@ namespace Mezon.Net.Sdk.Agent
     {
         public string EventType { get; set; } = string.Empty;
         public string RawResponse { get; set; } = string.Empty;
+        public string? EventId { get; set; }
     }
 
     /// <summary>
     ///     Long-lived Agent SSE client. Authentication matches mezon-sdk: <c>appid</c> and <c>token</c> query fields
-    ///     on <c>api/sse/metadata</c>. The read loop rents buffers and allocates only the payload string handed to subscribers.
+    ///     on <c>api/sse/metadata</c>. Reconnects send <c>Last-Event-ID</c> when events carry an <c>id:</c> field and
+    ///     close streams that go silent after keepalives (half-open detection).
     /// </summary>
     public sealed class AgentSseManager : IDisposable, IAsyncDisposable
     {
         public const int DefaultReconnectDelayMs = 3000;
         public const int MaxReconnectDelayMs = 30000;
+        public const int DefaultIdleTimeoutSeconds = 45;
 
         private readonly HttpClient _http;
         private readonly bool _ownsHttp;
         private readonly Uri _endpoint;
         private readonly int _maxReconnectAttempts;
         private readonly int _reconnectDelayMs;
+        private readonly TimeSpan _idleTimeout;
         private readonly Random _jitter = new Random();
         private readonly object _gate = new object();
+        private string? _lastEventId;
         private CancellationTokenSource? _cts;
         private Task? _loop;
         private int _disposed;
 
         public event Func<AgentSseSessionEvent, Task>? MessageReceived;
 
-        public AgentSseManager(string baseUrl, long appId, string token, HttpClient? httpClient = null, int maxReconnectAttempts = 0, int reconnectDelayMs = DefaultReconnectDelayMs)
+        public string? LastEventId
+        {
+            get => Volatile.Read(ref _lastEventId);
+            set => Volatile.Write(ref _lastEventId, NormalizeEventId(value));
+        }
+
+        public AgentSseManager(
+            string baseUrl,
+            long appId,
+            string token,
+            HttpClient? httpClient = null,
+            int maxReconnectAttempts = 0,
+            int reconnectDelayMs = DefaultReconnectDelayMs)
+            : this(
+                baseUrl,
+                appId,
+                token,
+                httpClient,
+                maxReconnectAttempts,
+                reconnectDelayMs,
+                TimeSpan.FromSeconds(DefaultIdleTimeoutSeconds),
+                initialLastEventId: null)
+        {
+        }
+
+        public AgentSseManager(
+            string baseUrl,
+            long appId,
+            string token,
+            HttpClient? httpClient,
+            int maxReconnectAttempts,
+            int reconnectDelayMs,
+            TimeSpan idleTimeout,
+            string? initialLastEventId = null)
         {
             if (string.IsNullOrWhiteSpace(baseUrl))
             {
@@ -56,12 +95,28 @@ namespace Mezon.Net.Sdk.Agent
                 throw new ArgumentOutOfRangeException(nameof(reconnectDelayMs));
             }
 
+            if (idleTimeout <= TimeSpan.Zero)
+            {
+                throw new ArgumentOutOfRangeException(nameof(idleTimeout));
+            }
+
             _endpoint = BuildEndpoint(baseUrl, appId, token);
             _maxReconnectAttempts = maxReconnectAttempts;
             _reconnectDelayMs = reconnectDelayMs;
+            _idleTimeout = idleTimeout;
+            _lastEventId = NormalizeEventId(initialLastEventId);
             if (httpClient is null)
             {
+#if NET6_0_OR_GREATER
+                var handler = new SocketsHttpHandler
+                {
+                    ResponseDrainTimeout = TimeSpan.Zero,
+                    MaxResponseDrainSize = 0,
+                };
+                _http = new HttpClient(handler) { Timeout = Timeout.InfiniteTimeSpan };
+#else
                 _http = new HttpClient { Timeout = Timeout.InfiniteTimeSpan };
+#endif
                 _ownsHttp = true;
             }
             else
@@ -179,6 +234,12 @@ namespace Mezon.Net.Sdk.Agent
         {
             using var request = new HttpRequestMessage(HttpMethod.Get, _endpoint);
             request.Headers.TryAddWithoutValidation("Accept", "text/event-stream");
+            var lastEventId = Volatile.Read(ref _lastEventId);
+            if (!string.IsNullOrEmpty(lastEventId))
+            {
+                request.Headers.TryAddWithoutValidation("Last-Event-ID", lastEventId);
+            }
+
             using var response = await _http.SendAsync(request, HttpCompletionOption.ResponseHeadersRead, cancellationToken).ConfigureAwait(false);
             if (!response.IsSuccessStatusCode)
             {
@@ -188,17 +249,53 @@ namespace Mezon.Net.Sdk.Agent
             await using var stream = await response.Content.ReadAsStreamAsync().ConfigureAwait(false);
             var buffer = System.Buffers.ArrayPool<byte>.Shared.Rent(4096);
             using var decoder = new AgentSseDecoder();
+            var keepAlives = 0;
+            long lastKeepAlive = 0;
+            long lastKeepAliveGap = 0;
+
+            void OnComment()
+            {
+                var now = Stopwatch.GetTimestamp();
+                if (keepAlives > 0)
+                {
+                    lastKeepAliveGap = now - lastKeepAlive;
+                }
+
+                lastKeepAlive = now;
+                keepAlives++;
+            }
+
             try
             {
                 while (!cancellationToken.IsCancellationRequested)
                 {
-                    var read = await stream.ReadAsync(buffer, 0, buffer.Length, cancellationToken).ConfigureAwait(false);
+                    int read;
+                    if (keepAlives < 2)
+                    {
+                        read = await stream.ReadAsync(buffer, 0, buffer.Length, cancellationToken).ConfigureAwait(false);
+                    }
+                    else
+                    {
+                        var gapTicks = (long)(lastKeepAliveGap * ((double)TimeSpan.TicksPerSecond / Stopwatch.Frequency));
+                        var idle = TimeSpan.FromTicks(Math.Max(_idleTimeout.Ticks, 3 * gapTicks));
+                        using var silence = new CancellationTokenSource(idle);
+                        using var linked = CancellationTokenSource.CreateLinkedTokenSource(cancellationToken, silence.Token);
+                        try
+                        {
+                            read = await stream.ReadAsync(buffer, 0, buffer.Length, linked.Token).ConfigureAwait(false);
+                        }
+                        catch (OperationCanceledException) when (silence.IsCancellationRequested && !cancellationToken.IsCancellationRequested)
+                        {
+                            return true;
+                        }
+                    }
+
                     if (read == 0)
                     {
                         return true;
                     }
 
-                    decoder.Push(buffer.AsSpan(0, read), Dispatch);
+                    decoder.Push(buffer.AsSpan(0, read), Dispatch, OnComment);
                 }
             }
             finally
@@ -209,8 +306,18 @@ namespace Mezon.Net.Sdk.Agent
             return true;
         }
 
-        private void Dispatch(ReadOnlyMemory<byte> sseEventType, ReadOnlyMemory<byte> payload)
+        private void Dispatch(ReadOnlyMemory<byte> sseEventType, ReadOnlyMemory<byte> payload, ReadOnlyMemory<byte> sseEventId)
         {
+            string? eventId = null;
+            if (sseEventId.Length > 0)
+            {
+                eventId = NormalizeEventId(Encoding.UTF8.GetString(sseEventId.Span));
+                if (eventId is not null)
+                {
+                    Volatile.Write(ref _lastEventId, eventId);
+                }
+            }
+
             var handler = MessageReceived;
             if (handler is null || payload.Length == 0)
             {
@@ -229,6 +336,7 @@ namespace Mezon.Net.Sdk.Agent
             {
                 EventType = eventType,
                 RawResponse = raw,
+                EventId = eventId,
             };
 
             var pending = handler(evt);
@@ -236,6 +344,24 @@ namespace Mezon.Net.Sdk.Agent
             {
                 _ = ObserveAsync(pending);
             }
+        }
+
+        private static string? NormalizeEventId(string? value)
+        {
+            if (string.IsNullOrEmpty(value) || value!.Length > 256)
+            {
+                return null;
+            }
+
+            for (var i = 0; i < value.Length; i++)
+            {
+                if (char.IsControl(value[i]))
+                {
+                    return null;
+                }
+            }
+
+            return value;
         }
 
         private static async Task ObserveAsync(Task pending)

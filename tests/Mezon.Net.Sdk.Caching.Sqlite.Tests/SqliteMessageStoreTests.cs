@@ -189,6 +189,33 @@ namespace Mezon.Net.Sdk.Caching.Sqlite.Tests
         }
 
         [Fact]
+        public async Task ListMessagesFromAsync_and_ListRecentMessagesAsync_filter_and_order_per_channel()
+        {
+            var path = CreateTempDatabasePath();
+            await using var store = await SqliteMessageStore.OpenAsync(path);
+
+            await store.UpsertMessageAsync(new MessageSnapshot { MessageId = 10, ChannelId = 10, ClanId = 1, SenderId = 1, Content = "m10", CreateTimeSeconds = 1000 }, 1);
+            await store.UpsertMessageAsync(new MessageSnapshot { MessageId = 20, ChannelId = 10, ClanId = 1, SenderId = 2, Content = "m20", CreateTimeSeconds = 1010 }, 1);
+            await store.UpsertMessageAsync(new MessageSnapshot { MessageId = 30, ChannelId = 10, ClanId = 1, SenderId = 1, Content = "m30", CreateTimeSeconds = 1020 }, 1);
+            await store.UpsertMessageAsync(new MessageSnapshot { MessageId = 25, ChannelId = 99, ClanId = 1, SenderId = 1, Content = "other", CreateTimeSeconds = 1015 }, 1);
+            await store.FlushAsync();
+
+            var forward = await store.ListMessagesFromAsync(10, fromMessageId: 20, limit: 10);
+            Assert.Equal(2, forward.Count);
+            Assert.Equal(20, forward[0].MessageId);
+            Assert.Equal(30, forward[1].MessageId);
+
+            var recentBySender = await store.ListRecentMessagesAsync(10, limit: 10, senderId: 1, minCreateTimeSeconds: 1005);
+            var only = Assert.Single(recentBySender);
+            Assert.Equal(30, only.MessageId);
+
+            var pagedBefore = await store.ListRecentMessagesAsync(10, limit: 10, beforeMessageId: 30);
+            Assert.Equal(2, pagedBefore.Count);
+            Assert.Equal(20, pagedBefore[0].MessageId);
+            Assert.Equal(10, pagedBefore[1].MessageId);
+        }
+
+        [Fact]
         public void ResolveDatabasePath_sanitizes_account_and_environment()
         {
             var path = SqliteMessageStorePaths.ResolveDatabasePath(@"C:\cache", "bot/123", "prod:main");

@@ -43,6 +43,130 @@ public sealed class AgentSseManagerTests
         Assert.Equal("{\"room\":{\"room_id\":\"room-1\"}}", result.RawResponse);
     }
 
+    [Fact]
+    public async Task Manager_reconnects_with_last_event_id_after_half_open_silence_following_keepalives()
+    {
+        var seenHeaders = new System.Collections.Concurrent.ConcurrentQueue<string?>();
+        var attempt = 0;
+        var reconnected = new TaskCompletionSource<AgentSseSessionEvent>(TaskCreationOptions.RunContinuationsAsynchronously);
+
+        using var http = new HttpClient(new DelegatingStubHandler(request =>
+        {
+            var header = request.Headers.TryGetValues("Last-Event-ID", out var values)
+                ? string.Join(",", values)
+                : null;
+            seenHeaders.Enqueue(header);
+
+            var current = Interlocked.Increment(ref attempt);
+            if (current == 1)
+            {
+                var stream = new HangingAfterPrefixStream(Encoding.UTF8.GetBytes(
+                    ": keep-alive\n\n" +
+                    ": keep-alive\n\n" +
+                    "id: evt-42\n" +
+                    "event: room_started\n" +
+                    "data: {\"room\":{\"room_id\":\"room-1\"}}\n\n"));
+                return new HttpResponseMessage(HttpStatusCode.OK)
+                {
+                    Content = new StreamContent(stream)
+                    {
+                        Headers = { ContentType = new System.Net.Http.Headers.MediaTypeHeaderValue("text/event-stream") }
+                    }
+                };
+            }
+
+            return new HttpResponseMessage(HttpStatusCode.OK)
+            {
+                Content = new ByteArrayContent(Encoding.UTF8.GetBytes(
+                    "id: evt-43\n" +
+                    "event: room_ended\n" +
+                    "data: {\"room\":{\"room_id\":\"room-1\"}}\n\n"))
+                {
+                    Headers = { ContentType = new System.Net.Http.Headers.MediaTypeHeaderValue("text/event-stream") }
+                }
+            };
+        }))
+        {
+            Timeout = Timeout.InfiniteTimeSpan
+        };
+
+        await using var manager = new AgentSseManager(
+            "http://agent.example",
+            42,
+            "token",
+            http,
+            maxReconnectAttempts: 0,
+            reconnectDelayMs: 10,
+            idleTimeout: TimeSpan.FromMilliseconds(80),
+            initialLastEventId: "evt-40");
+
+        manager.MessageReceived += evt =>
+        {
+            if (evt.EventId == "evt-43")
+            {
+                reconnected.TrySetResult(evt);
+            }
+
+            return Task.CompletedTask;
+        };
+
+        await manager.ConnectAsync();
+        var completed = await Task.WhenAny(reconnected.Task, Task.Delay(TimeSpan.FromSeconds(5)));
+
+        Assert.Same(reconnected.Task, completed);
+        var second = await reconnected.Task;
+        Assert.Equal("room_ended", second.EventType);
+        Assert.Equal("evt-43", second.EventId);
+        Assert.Equal("evt-43", manager.LastEventId);
+        Assert.True(seenHeaders.TryDequeue(out var firstHeader));
+        Assert.Equal("evt-40", firstHeader);
+        Assert.True(seenHeaders.TryDequeue(out var secondHeader));
+        Assert.Equal("evt-42", secondHeader);
+    }
+
+    private sealed class DelegatingStubHandler : HttpMessageHandler
+    {
+        private readonly Func<HttpRequestMessage, HttpResponseMessage> _factory;
+
+        public DelegatingStubHandler(Func<HttpRequestMessage, HttpResponseMessage> factory) => _factory = factory;
+
+        protected override Task<HttpResponseMessage> SendAsync(HttpRequestMessage request, CancellationToken cancellationToken)
+            => Task.FromResult(_factory(request));
+    }
+
+    private sealed class HangingAfterPrefixStream : System.IO.Stream
+    {
+        private readonly byte[] _prefix;
+        private int _offset;
+
+        public HangingAfterPrefixStream(byte[] prefix) => _prefix = prefix;
+
+        public override bool CanRead => true;
+        public override bool CanSeek => false;
+        public override bool CanWrite => false;
+        public override long Length => throw new NotSupportedException();
+        public override long Position { get => throw new NotSupportedException(); set => throw new NotSupportedException(); }
+        public override void Flush() { }
+        public override int Read(byte[] buffer, int offset, int count) => throw new NotSupportedException();
+        public override long Seek(long offset, System.IO.SeekOrigin origin) => throw new NotSupportedException();
+        public override void SetLength(long value) => throw new NotSupportedException();
+        public override void Write(byte[] buffer, int offset, int count) => throw new NotSupportedException();
+
+        public override async Task<int> ReadAsync(byte[] buffer, int offset, int count, CancellationToken cancellationToken)
+        {
+            if (_offset < _prefix.Length)
+            {
+                var copy = Math.Min(count, _prefix.Length - _offset);
+                Array.Copy(_prefix, _offset, buffer, offset, copy);
+                _offset += copy;
+                return copy;
+            }
+
+            await Task.Delay(Timeout.Infinite, cancellationToken);
+            return 0;
+        }
+    }
+
     private sealed class SingleResponseHandler : HttpMessageHandler
     {
         private readonly byte[] _payload;

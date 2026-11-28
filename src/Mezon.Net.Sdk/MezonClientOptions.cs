@@ -13,6 +13,12 @@ namespace Mezon.Net.Sdk
         public string Token { get; set; } = string.Empty;
         public string AgentEventUrl { get; set; } = DefaultAgentEventUrl;
         public int CacheCapacity { get; set; } = 512;
+        public int? MessageCacheCapacity { get; set; }
+        public int AgentSseIdleTimeoutSeconds { get; set; } = 45;
+
+        internal int EffectiveMessageCacheCapacity => MessageCacheCapacity is int configured
+            ? (configured < 0 ? 0 : configured)
+            : (CacheCapacity < 1 ? 1 : CacheCapacity);
 
         public MezonClientOptions()
         {

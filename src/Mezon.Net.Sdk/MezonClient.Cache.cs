@@ -45,7 +45,9 @@ namespace Mezon.Net.Sdk
         private Task OnChannelMessageInternalAsync(ChannelMessageEventData messageEvent)
         {
             var message = (ChannelMessageResponse)messageEvent;
-            if (message.ChannelId != 0 && Channels.TryGet(message.ChannelId, out var channel))
+            if (Options.EffectiveMessageCacheCapacity > 0
+                && message.ChannelId != 0
+                && Channels.TryGet(message.ChannelId, out var channel))
             {
                 if (channel.Messages.TryGet(message.MessageId, out var existing))
                 {
