@@ -1,5 +1,6 @@
 using System;
 using System.Reflection;
+using System.Threading.Tasks;
 using Mezon.Net.Client;
 using Mezon.Net.Internal.Realtime;
 using Mezon.Net.Models;
@@ -96,6 +97,48 @@ namespace Mezon.Net.Sdk.Tests
             Assert.Equal(7, update.Mentions[0].UserId);
             Assert.Single(update.Attachments);
             Assert.Equal("b.png", update.Attachments[0].Filename);
+        }
+
+        [Fact]
+        public void ToEphemeralEnvelope_preserves_explicit_message_id()
+        {
+            var inner = new SendChannelMessageParams(
+                1,
+                2,
+                "{\"t\":\"hi\"}",
+                isPublic: true,
+                mode: 2,
+                code: 12,
+                id: 987654321L);
+            var envelope = InvokeToEphemeralEnvelope(new SendEphemeralMessageParams(new[] { 42L }, inner));
+
+            Assert.NotNull(envelope.EphemeralMessageSend);
+            Assert.Equal(987654321L, envelope.EphemeralMessageSend.Message.Id);
+            Assert.Equal(12, envelope.EphemeralMessageSend.Message.Code);
+            Assert.Single(envelope.EphemeralMessageSend.ReceiverIds);
+            Assert.Equal(42L, envelope.EphemeralMessageSend.ReceiverIds[0]);
+        }
+
+        [Theory]
+        [InlineData(0L)]
+        [InlineData(-1L)]
+        public async Task SendEphemeralAsync_rejects_non_positive_explicit_message_id(long invalidMessageId)
+        {
+            var client = new MezonClient(new MezonClientOptions { BotId = 1, Token = "tok" });
+            var clan = new Entities.Clan(client, new Internal.Api.ClanDesc { ClanId = 10 });
+            var channel = new Entities.Channel(client, new Internal.Api.ChannelDescription { ClanId = 10, ChannelId = 20, Type = 1 }, clan);
+
+            await Assert.ThrowsAsync<ArgumentOutOfRangeException>(() =>
+                channel.SendEphemeralAsync(MessageContent.CreateText("hi"), receiverId: 30, messageId: invalidMessageId));
+        }
+
+        private static Envelope InvokeToEphemeralEnvelope(SendEphemeralMessageParams message)
+        {
+            var helperType = typeof(global::Mezon.Net.Client.MezonClient).Assembly.GetType("Mezon.Net.Client.Messaging.MessageSendHelper")
+                ?? throw new InvalidOperationException("MessageSendHelper type was not found.");
+            var method = helperType.GetMethod("ToEphemeralEnvelope", BindingFlags.Public | BindingFlags.NonPublic | BindingFlags.Static)
+                ?? throw new InvalidOperationException("ToEphemeralEnvelope method was not found.");
+            return (Envelope)method.Invoke(null, new object?[] { message })!;
         }
 
         private static ChannelMessageSend ToChannelMessageSend(SendChannelMessageParams message) =>

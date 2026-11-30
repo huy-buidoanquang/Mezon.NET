@@ -174,6 +174,36 @@ namespace Mezon.Net.Client.Messaging
             return envelope;
         }
 
+        public static ChannelMessageAckResponse ToChannelMessageAckResponse(Envelope? response)
+        {
+            if (response is null)
+            {
+                return default;
+            }
+
+            if (response.ChannelMessageAck is not null)
+            {
+                return new ChannelMessageAckResponse(response.ChannelMessageAck);
+            }
+
+            if (response.ChannelMessage is { } msg)
+            {
+                return new ChannelMessageAckResponse(new ChannelMessageAck
+                {
+                    ChannelId = msg.ChannelId,
+                    MessageId = msg.MessageId,
+                    Code = msg.Code,
+                    Username = msg.Username,
+                    CreateTimeSeconds = msg.CreateTimeSeconds,
+                    UpdateTimeSeconds = msg.UpdateTimeSeconds,
+                    ClanLogo = msg.ClanLogo,
+                    CategoryName = msg.CategoryName,
+                });
+            }
+
+            return default;
+        }
+
         public static Envelope ToQuickMenuEnvelope(in QuickMenuDataEventParams message)
         {
             var body = ToChannelMessageSend(message.Message);
