@@ -88,7 +88,7 @@ namespace Mezon.Net.Client
         {
             var envelope = Mezon.Net.Client.Messaging.MessageSendHelper.ToEphemeralEnvelope(body);
             var response = await ApiClient.SendRtAwaitAckAsync(envelope, options).ConfigureAwait(false);
-            return new Mezon.Net.Models.ChannelMessageAckResponse(response.ChannelMessageAck);
+            return Mezon.Net.Client.Messaging.MessageSendHelper.ToChannelMessageAckResponse(response);
         }
 
         /// <summary>Realtime envelope send (ChannelMessageSend). mezon-js: writeChatMessage.</summary>

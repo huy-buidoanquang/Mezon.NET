@@ -155,6 +155,7 @@ class RealtimeMethod:
     body_expr: str
     response_property: Optional[str] = None
     response_data_type: Optional[str] = None
+    response_expr: Optional[str] = None
     build_full_envelope: bool = False
     no_params: bool = False
 
@@ -210,6 +211,7 @@ REALTIME_METHODS: List[RealtimeMethod] = [
         build_full_envelope=True,
         response_property="ChannelMessageAck",
         response_data_type="ChannelMessageAckResponse",
+        response_expr="Mezon.Net.Client.Messaging.MessageSendHelper.ToChannelMessageAckResponse(response)",
     ),
     RealtimeMethod(
         "writeChatMessage",
@@ -1544,12 +1546,13 @@ def gen_realtime_method_impl(method: RealtimeMethod) -> str:
 
     if method.response_data_type:
         ref = facade_type_ref(method.response_data_type)
+        ret_expr = method.response_expr or f"new {ref}(response.{method.response_property})"
         return f"""        /// <summary>Realtime envelope send ({method.envelope_property}). mezon-js: {method.js_name}.</summary>
         public async Task<{ref}> {method.dotnet_name}({sig})
         {{
             {envelope_line}
             var response = await ApiClient.SendRtAwaitAckAsync(envelope, options).ConfigureAwait(false);
-            return new {ref}(response.{method.response_property});
+            return {ret_expr};
         }}"""
 
     return f"""        /// <summary>Realtime envelope send ({method.envelope_property}). mezon-js: {method.js_name}.</summary>

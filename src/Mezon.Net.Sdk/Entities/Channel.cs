@@ -111,8 +111,14 @@ namespace Mezon.Net.Sdk.Entities
             IEnumerable<MessageMentionParams>? mentions = null,
             IEnumerable<MessageAttachmentParams>? attachments = null,
             IEnumerable<MessageRefParams>? references = null,
-            RequestOptions? options = null)
+            RequestOptions? options = null,
+            long? messageId = null)
         {
+            if (messageId.HasValue && messageId.Value <= 0)
+            {
+                throw new System.ArgumentOutOfRangeException(nameof(messageId));
+            }
+
             var mode = ChannelModeConverter.ToStreamMode(Type);
             var parameters = new SendChannelMessageParams(
                 ClanId,
@@ -123,7 +129,8 @@ namespace Mezon.Net.Sdk.Entities
                 code: EphemeralMessageCodes.Send,
                 mentions: mentions,
                 attachments: attachments,
-                references: references);
+                references: references,
+                id: messageId);
             var body = new SendEphemeralMessageParams(new[] { receiverId }, parameters);
             return _client.SendQueue.EnqueueAsync(Id, async () =>
             {
@@ -207,8 +214,9 @@ namespace Mezon.Net.Sdk.Entities
             IEnumerable<MessageMentionParams>? mentions = null,
             IEnumerable<MessageAttachmentParams>? attachments = null,
             IEnumerable<MessageRefParams>? references = null,
-            RequestOptions? options = null)
-            => SendEphemeralAsync(MessageContent.Parse(content), receiverId, mentions, attachments, references, options);
+            RequestOptions? options = null,
+            long? messageId = null)
+            => SendEphemeralAsync(MessageContent.Parse(content), receiverId, mentions, attachments, references, options, messageId);
 
         public Task<ChannelMessageAckResponse> SendEphemeralTextAsync(
             string text,
@@ -216,8 +224,9 @@ namespace Mezon.Net.Sdk.Entities
             IEnumerable<MessageMentionParams>? mentions = null,
             IEnumerable<MessageAttachmentParams>? attachments = null,
             IEnumerable<MessageRefParams>? references = null,
-            RequestOptions? options = null)
-            => SendEphemeralAsync(MessageContent.CreateText(text), receiverId, mentions, attachments, references, options);
+            RequestOptions? options = null,
+            long? messageId = null)
+            => SendEphemeralAsync(MessageContent.CreateText(text), receiverId, mentions, attachments, references, options, messageId);
 
         /// <summary>Update an existing message in this channel by id (e.g. after a successful send ack).</summary>
         public Task UpdateMessageAsync(
