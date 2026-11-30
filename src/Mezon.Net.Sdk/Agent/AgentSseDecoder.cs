@@ -13,12 +13,27 @@ namespace Mezon.Net.Sdk.Agent
         private int _lineLength;
         private byte[] _event = ArrayPool<byte>.Shared.Rent(64);
         private int _eventLength;
+        private byte[] _id = ArrayPool<byte>.Shared.Rent(64);
+        private int _idLength;
         private byte[] _data = ArrayPool<byte>.Shared.Rent(1024);
         private int _dataLength;
         private bool _skipLf;
         private bool _disposed;
 
         public void Push(ReadOnlySpan<byte> chunk, Action<ReadOnlyMemory<byte>, ReadOnlyMemory<byte>> onEvent)
+        {
+            if (onEvent is null)
+            {
+                throw new ArgumentNullException(nameof(onEvent));
+            }
+
+            Push(chunk, (sseEvent, data, _) => onEvent(sseEvent, data), onComment: null);
+        }
+
+        public void Push(
+            ReadOnlySpan<byte> chunk,
+            Action<ReadOnlyMemory<byte>, ReadOnlyMemory<byte>, ReadOnlyMemory<byte>> onEvent,
+            Action? onComment = null)
         {
             if (_disposed)
             {
@@ -45,13 +60,13 @@ namespace Mezon.Net.Sdk.Agent
                 if (value == (byte)'\r')
                 {
                     _skipLf = true;
-                    FinishLine(onEvent);
+                    FinishLine(onEvent, onComment);
                     continue;
                 }
 
                 if (value == (byte)'\n')
                 {
-                    FinishLine(onEvent);
+                    FinishLine(onEvent, onComment);
                     continue;
                 }
 
@@ -128,14 +143,17 @@ namespace Mezon.Net.Sdk.Agent
             _disposed = true;
             ArrayPool<byte>.Shared.Return(_line);
             ArrayPool<byte>.Shared.Return(_event);
+            ArrayPool<byte>.Shared.Return(_id);
             ArrayPool<byte>.Shared.Return(_data);
         }
 
-        private void FinishLine(Action<ReadOnlyMemory<byte>, ReadOnlyMemory<byte>> onEvent)
+        private void FinishLine(
+            Action<ReadOnlyMemory<byte>, ReadOnlyMemory<byte>, ReadOnlyMemory<byte>> onEvent,
+            Action? onComment)
         {
             if (_lineLength == 0)
             {
-                if (_dataLength == 0 && _eventLength == 0)
+                if (_dataLength == 0 && _eventLength == 0 && _idLength == 0)
                 {
                     return;
                 }
@@ -148,8 +166,10 @@ namespace Mezon.Net.Sdk.Agent
 
                 onEvent(
                     new ReadOnlyMemory<byte>(_event, 0, _eventLength),
-                    new ReadOnlyMemory<byte>(_data, 0, length));
+                    new ReadOnlyMemory<byte>(_data, 0, length),
+                    new ReadOnlyMemory<byte>(_id, 0, _idLength));
                 _eventLength = 0;
+                _idLength = 0;
                 _dataLength = 0;
                 return;
             }
@@ -158,6 +178,7 @@ namespace Mezon.Net.Sdk.Agent
             _lineLength = 0;
             if (line[0] == (byte)':')
             {
+                onComment?.Invoke();
                 return;
             }
 
@@ -176,6 +197,21 @@ namespace Mezon.Net.Sdk.Agent
                     EnsureEvent(eventValue.Length);
                     eventValue.CopyTo(_event.AsSpan(0, eventValue.Length));
                     _eventLength = eventValue.Length;
+                }
+                else if (name.SequenceEqual("id"u8))
+                {
+                    var idValue = separator < 0 ? ReadOnlySpan<byte>.Empty : line.Slice(separator + 1);
+                    if (idValue.Length > 0 && idValue[0] == (byte)' ')
+                    {
+                        idValue = idValue.Slice(1);
+                    }
+
+                    if (idValue.IndexOf((byte)0) < 0)
+                    {
+                        EnsureId(idValue.Length);
+                        idValue.CopyTo(_id.AsSpan(0, idValue.Length));
+                        _idLength = idValue.Length;
+                    }
                 }
 
                 return;
@@ -241,6 +277,24 @@ namespace Mezon.Net.Sdk.Agent
             var grown = ArrayPool<byte>.Shared.Rent(size);
             ArrayPool<byte>.Shared.Return(_event);
             _event = grown;
+        }
+
+        private void EnsureId(int length)
+        {
+            if (length <= _id.Length)
+            {
+                return;
+            }
+
+            var size = _id.Length;
+            while (size < length)
+            {
+                size *= 2;
+            }
+
+            var grown = ArrayPool<byte>.Shared.Rent(size);
+            ArrayPool<byte>.Shared.Return(_id);
+            _id = grown;
         }
 
         private static bool IsSpace(byte value) => value is (byte)' ' or (byte)'\t';

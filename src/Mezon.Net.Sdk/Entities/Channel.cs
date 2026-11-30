@@ -19,7 +19,8 @@ namespace Mezon.Net.Sdk.Entities
             _client = client;
             _desc = desc;
             Clan = clan;
-            Messages = new EntityCache<Message>(_client.Options.CacheCapacity);
+            var messageCapacity = _client.Options.EffectiveMessageCacheCapacity;
+            Messages = new EntityCache<Message>(messageCapacity > 0 ? messageCapacity : 1);
         }
 
         public long Id => _desc.ChannelId;

@@ -1,4 +1,5 @@
 using System;
+using System.Collections.Generic;
 using System.IO;
 using System.Threading;
 using System.Threading.Tasks;
@@ -14,6 +15,7 @@ namespace Mezon.Net.Sdk.Caching.Sqlite
     public sealed class SqliteMessageStore : IAsyncDisposable
     {
         private readonly SqliteConnection _readConnection;
+        private readonly object _readGate = new object();
         private readonly BatchWritePump _writePump;
         private readonly string _databasePath;
         private int _disposed;
@@ -152,41 +154,157 @@ namespace Mezon.Net.Sdk.Caching.Sqlite
             return new ValueTask<MessageSnapshot?>(TryGetMessageCore(channelId, messageId));
         }
 
+        /// <summary>
+        ///     Lists cached messages in <paramref name="channelId"/> starting at <paramref name="fromMessageId"/> in ascending id order.
+        /// </summary>
+        public ValueTask<IReadOnlyList<MessageSnapshot>> ListMessagesFromAsync(
+            long channelId,
+            long fromMessageId,
+            int limit = 100,
+            CancellationToken cancellationToken = default)
+        {
+            ThrowIfDisposed();
+            cancellationToken.ThrowIfCancellationRequested();
+            return new ValueTask<IReadOnlyList<MessageSnapshot>>(ListMessagesFromCore(channelId, fromMessageId, limit));
+        }
+
+        /// <summary>
+        ///     Lists recent cached messages in <paramref name="channelId"/> in descending id order.
+        /// </summary>
+        public ValueTask<IReadOnlyList<MessageSnapshot>> ListRecentMessagesAsync(
+            long channelId,
+            int limit = 100,
+            long? beforeMessageId = null,
+            long? senderId = null,
+            long? minCreateTimeSeconds = null,
+            CancellationToken cancellationToken = default)
+        {
+            ThrowIfDisposed();
+            cancellationToken.ThrowIfCancellationRequested();
+            return new ValueTask<IReadOnlyList<MessageSnapshot>>(ListRecentMessagesCore(
+                channelId,
+                limit,
+                beforeMessageId,
+                senderId,
+                minCreateTimeSeconds));
+        }
+
         private MessageSnapshot? TryGetMessageCore(long channelId, long messageId)
         {
-            using var command = _readConnection.CreateCommand();
-            command.CommandText =
-                """
-                SELECT clan_id, sender_id, content, mentions_json, attachments_json, reactions_json,
-                       references_json, topic_id, create_time_seconds
-                FROM messages
-                WHERE channel_id = $channelId AND message_id = $messageId
-                LIMIT 1;
-                """;
-            command.Parameters.AddWithValue("$channelId", channelId);
-            command.Parameters.AddWithValue("$messageId", messageId);
-
-            using var reader = command.ExecuteReader();
-            if (!reader.Read())
+            lock (_readGate)
             {
-                return null;
+                using var command = _readConnection.CreateCommand();
+                command.CommandText =
+                    """
+                    SELECT channel_id, message_id, clan_id, sender_id, content, mentions_json, attachments_json, reactions_json,
+                           references_json, topic_id, create_time_seconds
+                    FROM messages
+                    WHERE channel_id = $channelId AND message_id = $messageId
+                    LIMIT 1;
+                    """;
+                command.Parameters.AddWithValue("$channelId", channelId);
+                command.Parameters.AddWithValue("$messageId", messageId);
+
+                using var reader = command.ExecuteReader();
+                return reader.Read() ? ReadSnapshot(reader) : null;
+            }
+        }
+
+        private IReadOnlyList<MessageSnapshot> ListMessagesFromCore(long channelId, long fromMessageId, int limit)
+        {
+            if (limit <= 0)
+            {
+                return Array.Empty<MessageSnapshot>();
             }
 
-            return new MessageSnapshot
+            var capped = limit > 1000 ? 1000 : limit;
+            lock (_readGate)
             {
-                ChannelId = channelId,
-                MessageId = messageId,
-                ClanId = reader.GetInt64(0),
-                SenderId = reader.GetInt64(1),
-                Content = reader.GetString(2),
-                MentionsJson = reader.GetString(3),
-                AttachmentsJson = reader.GetString(4),
-                ReactionsJson = reader.GetString(5),
-                ReferencesJson = reader.GetString(6),
-                TopicId = reader.IsDBNull(7) ? null : reader.GetInt64(7),
-                CreateTimeSeconds = reader.IsDBNull(8) ? null : reader.GetInt64(8),
-            };
+                using var command = _readConnection.CreateCommand();
+                command.CommandText =
+                    """
+                    SELECT channel_id, message_id, clan_id, sender_id, content, mentions_json, attachments_json, reactions_json,
+                           references_json, topic_id, create_time_seconds
+                    FROM messages
+                    WHERE channel_id = $channelId AND message_id >= $fromMessageId
+                    ORDER BY message_id ASC
+                    LIMIT $limit;
+                    """;
+                command.Parameters.AddWithValue("$channelId", channelId);
+                command.Parameters.AddWithValue("$fromMessageId", fromMessageId);
+                command.Parameters.AddWithValue("$limit", capped);
+
+                var results = new List<MessageSnapshot>();
+                using var reader = command.ExecuteReader();
+                while (reader.Read())
+                {
+                    results.Add(ReadSnapshot(reader));
+                }
+
+                return results;
+            }
         }
+
+        private IReadOnlyList<MessageSnapshot> ListRecentMessagesCore(
+            long channelId,
+            int limit,
+            long? beforeMessageId,
+            long? senderId,
+            long? minCreateTimeSeconds)
+        {
+            if (limit <= 0)
+            {
+                return Array.Empty<MessageSnapshot>();
+            }
+
+            var capped = limit > 1000 ? 1000 : limit;
+            lock (_readGate)
+            {
+                using var command = _readConnection.CreateCommand();
+                command.CommandText =
+                    """
+                    SELECT channel_id, message_id, clan_id, sender_id, content, mentions_json, attachments_json, reactions_json,
+                           references_json, topic_id, create_time_seconds
+                    FROM messages
+                    WHERE channel_id = $channelId
+                      AND ($beforeMessageId IS NULL OR message_id < $beforeMessageId)
+                      AND ($senderId IS NULL OR sender_id = $senderId)
+                      AND ($minCreateTimeSeconds IS NULL OR create_time_seconds IS NULL OR create_time_seconds = 0 OR create_time_seconds >= $minCreateTimeSeconds)
+                    ORDER BY message_id DESC
+                    LIMIT $limit;
+                    """;
+                command.Parameters.AddWithValue("$channelId", channelId);
+                command.Parameters.AddWithValue("$beforeMessageId", beforeMessageId.HasValue ? (object)beforeMessageId.Value : DBNull.Value);
+                command.Parameters.AddWithValue("$senderId", senderId.HasValue ? (object)senderId.Value : DBNull.Value);
+                command.Parameters.AddWithValue("$minCreateTimeSeconds", minCreateTimeSeconds.HasValue ? (object)minCreateTimeSeconds.Value : DBNull.Value);
+                command.Parameters.AddWithValue("$limit", capped);
+
+                var results = new List<MessageSnapshot>();
+                using var reader = command.ExecuteReader();
+                while (reader.Read())
+                {
+                    results.Add(ReadSnapshot(reader));
+                }
+
+                return results;
+            }
+        }
+
+        private static MessageSnapshot ReadSnapshot(SqliteDataReader reader)
+            => new MessageSnapshot
+            {
+                ChannelId = reader.GetInt64(0),
+                MessageId = reader.GetInt64(1),
+                ClanId = reader.GetInt64(2),
+                SenderId = reader.GetInt64(3),
+                Content = reader.GetString(4),
+                MentionsJson = reader.GetString(5),
+                AttachmentsJson = reader.GetString(6),
+                ReactionsJson = reader.GetString(7),
+                ReferencesJson = reader.GetString(8),
+                TopicId = reader.IsDBNull(9) ? null : reader.GetInt64(9),
+                CreateTimeSeconds = reader.IsDBNull(10) ? null : reader.GetInt64(10),
+            };
 
         /// <summary>
         ///     Waits until all queued writes are flushed. Intended for shutdown hooks and tests.

@@ -347,6 +347,135 @@ namespace Mezon.Net.Sdk.Tests
             Assert.False(client.Roles.TryGet(9, out _));
         }
 
+        [Fact]
+        public async Task MessageCacheCapacity_bounds_channel_messages_without_shrinking_entity_caches()
+        {
+            var client = new MezonClient(new MezonClientOptions
+            {
+                BotId = 1,
+                Token = "token",
+                CacheCapacity = 512,
+                MessageCacheCapacity = 3,
+            });
+            var clan = new Clan(client, new ClanDesc { ClanId = 1, ClanName = "Clan" });
+            client.Clans.Set(1, clan);
+            var channel = new SdkChannel(client, new ApiChannelDescription { ClanId = 1, ChannelId = 10, ChannelLabel = "general", Type = 1 }, clan);
+            client.Channels.Set(10, channel);
+            BindCacheListeners(client);
+
+            for (var i = 1; i <= 5; i++)
+            {
+                var evt = (ChannelMessageEventData)CreateMessageResponse(new ChannelMessage
+                {
+                    ClanId = 1,
+                    ChannelId = 10,
+                    MessageId = i,
+                    SenderId = 42,
+                    Username = "alice",
+                    Content = $"msg-{i}",
+                });
+                await InvokeCacheHandlerAsync(client, "OnChannelMessageInternalAsync", evt);
+            }
+
+            Assert.Equal(512, client.Clans.Capacity);
+            Assert.Equal(512, client.Channels.Capacity);
+            Assert.Equal(3, channel.Messages.Capacity);
+            Assert.Equal(3, channel.Messages.Count);
+            Assert.Null(channel.Messages.Get(1));
+            Assert.Null(channel.Messages.Get(2));
+            Assert.NotNull(channel.Messages.Get(5));
+        }
+
+        [Fact]
+        public async Task MessageCacheCapacity_zero_disables_channel_message_cache_while_updating_users()
+        {
+            var client = new MezonClient(new MezonClientOptions
+            {
+                BotId = 1,
+                Token = "token",
+                CacheCapacity = 512,
+                MessageCacheCapacity = 0,
+            });
+            var clan = new Clan(client, new ClanDesc { ClanId = 1, ClanName = "Clan" });
+            client.Clans.Set(1, clan);
+            var channel = new SdkChannel(client, new ApiChannelDescription { ClanId = 1, ChannelId = 10, ChannelLabel = "general", Type = 1 }, clan);
+            client.Channels.Set(10, channel);
+            BindCacheListeners(client);
+
+            var evt = (ChannelMessageEventData)CreateMessageResponse(new ChannelMessage
+            {
+                ClanId = 1,
+                ChannelId = 10,
+                MessageId = 100,
+                SenderId = 77,
+                Username = "bob",
+                DisplayName = "Bob",
+                ClanNick = "Bobby",
+                Content = "hi",
+            });
+            await InvokeCacheHandlerAsync(client, "OnChannelMessageInternalAsync", evt);
+
+            Assert.Equal(0, channel.Messages.Count);
+            Assert.True(client.Users.TryGet(77, out var user));
+            Assert.Equal("bob", user!.Username);
+        }
+
+        [Fact]
+        public void Message_exposes_decoded_references_and_sender_profile()
+        {
+            var (client, channel) = CreateFixture(clanId: 1, channelId: 10);
+            var refList = new MessageRefList();
+            refList.Refs.Add(new MessageRef
+            {
+                MessageRefId = 999,
+                RefType = 0,
+                MessageSenderId = 55,
+                MessageSenderUsername = "origin",
+                MessageSenderClanNick = "OriginNick",
+                MessageSenderDisplayName = "Origin Display",
+                MessageSenderAvatar = "https://cdn.example/origin.png",
+            });
+            var proto = new ChannelMessage
+            {
+                ClanId = 1,
+                ChannelId = 10,
+                MessageId = 1000,
+                SenderId = 88,
+                Username = "replier",
+                DisplayName = "Replier",
+                ClanNick = "RepNick",
+                Avatar = "https://cdn.example/rep.png",
+                Content = "{\"t\":\"*avatar reply message\"}",
+                References = Google.Protobuf.ByteString.CopyFrom(Google.Protobuf.MessageExtensions.ToByteArray(refList)),
+            };
+            var response = CreateMessageResponse(proto);
+            var message = new Message(client, channel, response);
+
+            Assert.Equal("replier", message.SenderUsername);
+            Assert.Equal("Replier", message.SenderDisplayName);
+            Assert.Equal("RepNick", message.SenderClanNick);
+            Assert.Equal("https://cdn.example/rep.png", message.SenderAvatar);
+            var reference = Assert.Single(message.References);
+            Assert.Equal(999, reference.MessageRefId);
+            Assert.Equal(55, reference.MessageSenderId);
+            Assert.Equal("https://cdn.example/origin.png", reference.MessageSenderAvatar);
+        }
+
+        [Fact]
+        public void UserClanRemovedEventData_exposes_clan_and_user_ids()
+        {
+            var proto = new UserClanRemoved { ClanId = 123 };
+            proto.UserIds.Add(11);
+            proto.UserIds.Add(22);
+            var response = InvokeInternalFactory<UserClanRemovedResponse>(typeof(UserClanRemovedResponse), proto);
+            UserClanRemovedEventData eventData = response;
+
+            Assert.Equal(123, eventData.ClanId);
+            Assert.Equal(2, eventData.UserIds.Count);
+            Assert.Equal(11, eventData.UserIds[0]);
+            Assert.Equal(22, eventData.UserIds[1]);
+        }
+
         private static ChannelUpdatedEventResponse CreateChannelUpdatedResponse(ChannelUpdatedEvent proto)
             => InvokeInternalFactory<ChannelUpdatedEventResponse>(typeof(ChannelUpdatedEventResponse), proto);
 

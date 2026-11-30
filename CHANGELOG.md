@@ -1,6 +1,27 @@
 # Changelog
 
-## 1.12.0
+## 2.1.0
+
+### Added
+
+- `MezonClientOptions.MessageCacheCapacity`: separates per-channel `Channel.Messages` capacity from `CacheCapacity`
+  (clan/channel/role/user caches). Set `0` to disable in-memory per-channel message caching when using
+  `SqliteMessageStore`, or a smaller integer to bound heap growth across thousands of channels (CAND-31).
+- `Mezon.Net.Sdk.Entities.Message.References` (`IReadOnlyList<MessageRefResponse>`) and sender profile properties
+  (`SenderUsername`, `SenderDisplayName`, `SenderClanNick`, `SenderAvatar`) directly from the decoded realtime payload.
+- `MezonClient.UserClanRemovedData` (and engine `UserClanRemovedDataEvent`), carrying `ClanId` and `UserIds` alongside
+  the existing parameterless `UserClanRemoved` event.
+- `SqliteMessageStore.ListMessagesFromAsync` and `ListRecentMessagesAsync` for channel-scoped ordered history reads
+  using the existing `(channel_id, message_id)` primary key, with serialized read access.
+- `AgentSseManager` keepalive-derived idle timeout (`MezonClientOptions.AgentSseIdleTimeoutSeconds`, default 45 s),
+  SSE `id:` parsing (`AgentSseSessionEvent.EventId`), and `Last-Event-ID` reconnect resume (DEF-08).
+
+### Notes
+
+- `ChannelSendQueue` intentionally keeps one in-flight send/update/reply per channel (`SemaphoreSlim(1, 1)`) to
+  preserve strict FIFO ordering per channel (1/RTT ceiling per channel; CAND-20).
+
+## 2.0.0 (1.12.0)
 
 ### Added
 

@@ -174,6 +174,7 @@ namespace Mezon.Net.Client
                         break;
                     case Envelope.MessageOneofCase.UserClanRemovedEvent:
                         ScheduleEvent(lane, () => TimedInvokeAsync(_userClanRemovedEvent, nameof(UserClanRemovedEvent)));
+                        ScheduleEvent(lane, () => TimedInvokeAsync(_userClanRemovedDataEvent, nameof(UserClanRemovedDataEvent), new UserClanRemovedEventData(new UserClanRemovedResponse(envelope.UserClanRemovedEvent))));
                         break;
                     case Envelope.MessageOneofCase.ClanUpdatedEvent:
                         ScheduleEvent(lane, () => TimedInvokeAsync(_clanUpdatedEvent, nameof(ClanUpdatedEvent)));

@@ -39,6 +39,10 @@ namespace Mezon.Net.Sdk.Entities
         public long ClanId => _channel.ClanId;
         public long ChannelId => _channel.Id;
         public long SenderId => Source?.SenderId ?? 0;
+        public string? SenderUsername => Source?.Username;
+        public string? SenderDisplayName => Source?.DisplayName;
+        public string? SenderClanNick => Source?.ClanNick;
+        public string? SenderAvatar => Source?.Avatar;
         public MessageContent Content => _content ??= MessageContent.Parse(Source?.Content ?? string.Empty);
         public string RawContent => Content.RawJson;
         public int Code => Source?.Code ?? 0;
@@ -52,6 +56,9 @@ namespace Mezon.Net.Sdk.Entities
 
         public IReadOnlyList<MessageAttachmentResponse> Attachments
             => Source is { } source ? source.Attachments : Array.Empty<MessageAttachmentResponse>();
+
+        public IReadOnlyList<MessageRefResponse> References
+            => Source is { } source ? source.References : Array.Empty<MessageRefResponse>();
 
         string IMessage.Content => RawContent;
 
