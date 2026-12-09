@@ -1,5 +1,11 @@
 # Changelog
 
+## 2.2.1
+
+### Fixed
+
+- `AgentSseManager` now treats SSE `heartbeat`, `ping`, `keepalive`, and `keep-alive` events (in addition to `:` comment lines) as keepalives for half-open stream idle detection, and preserves the measured keepalive cadence across intervening non-keepalive events (F-185).
+
 ## 2.2.0
 
 ### Fixed
