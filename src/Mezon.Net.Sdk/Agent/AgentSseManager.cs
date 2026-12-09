@@ -252,18 +252,37 @@ namespace Mezon.Net.Sdk.Agent
             var keepAlives = 0;
             long lastKeepAlive = 0;
             long lastKeepAliveGap = 0;
+            var hadOtherEvent = false;
 
-            void OnComment()
+            void RecordKeepAlive()
             {
                 var now = Stopwatch.GetTimestamp();
-                if (keepAlives > 0)
+                if (keepAlives == 1 || (keepAlives > 1 && !hadOtherEvent))
                 {
                     lastKeepAliveGap = now - lastKeepAlive;
                 }
 
                 lastKeepAlive = now;
+                hadOtherEvent = false;
                 keepAlives++;
             }
+
+            void OnEvent(ReadOnlyMemory<byte> sseEventType, ReadOnlyMemory<byte> payload, ReadOnlyMemory<byte> sseEventId)
+            {
+                if (IsKeepAliveEvent(sseEventType.Span))
+                {
+                    RecordKeepAlive();
+                }
+                else
+                {
+                    hadOtherEvent = true;
+                }
+
+                Dispatch(sseEventType, payload, sseEventId);
+            }
+
+            Action onComment = RecordKeepAlive;
+            Action<ReadOnlyMemory<byte>, ReadOnlyMemory<byte>, ReadOnlyMemory<byte>> onEvent = OnEvent;
 
             try
             {
@@ -295,7 +314,7 @@ namespace Mezon.Net.Sdk.Agent
                         return true;
                     }
 
-                    decoder.Push(buffer.AsSpan(0, read), Dispatch, OnComment);
+                    decoder.Push(buffer.AsSpan(0, read), onEvent, onComment);
                 }
             }
             finally
@@ -344,6 +363,38 @@ namespace Mezon.Net.Sdk.Agent
             {
                 _ = ObserveAsync(pending);
             }
+        }
+
+        internal static bool IsKeepAliveEvent(ReadOnlySpan<byte> sseEventType)
+        {
+            return EqualsAsciiIgnoreCase(sseEventType, "heartbeat"u8)
+                || EqualsAsciiIgnoreCase(sseEventType, "ping"u8)
+                || EqualsAsciiIgnoreCase(sseEventType, "keepalive"u8)
+                || EqualsAsciiIgnoreCase(sseEventType, "keep-alive"u8);
+        }
+
+        private static bool EqualsAsciiIgnoreCase(ReadOnlySpan<byte> value, ReadOnlySpan<byte> lowerAscii)
+        {
+            if (value.Length != lowerAscii.Length)
+            {
+                return false;
+            }
+
+            for (var i = 0; i < value.Length; i++)
+            {
+                var b = value[i];
+                if (b >= (byte)'A' && b <= (byte)'Z')
+                {
+                    b = (byte)(b + 32);
+                }
+
+                if (b != lowerAscii[i])
+                {
+                    return false;
+                }
+            }
+
+            return true;
         }
 
         private static string? NormalizeEventId(string? value)
