@@ -17,6 +17,7 @@ internal sealed class FakeNetworkTransporter : IMezonNetworkTransporter
     private bool _isConnected;
 
     public Func<Task>? ConnectHandler { get; set; }
+    public Func<string, int?, string?, CancellationToken, Task>? ConnectWithEndpointHandler { get; set; }
     public bool AutoRespondToHeartbeat { get; set; } = true;
     public bool InvokeClosedDuringDisconnect { get; set; }
 
@@ -50,10 +51,17 @@ internal sealed class FakeNetworkTransporter : IMezonNetworkTransporter
     /// <summary>Token passed to every ConnectAsync call, in order.</summary>
     public ConcurrentQueue<string?> ConnectTokens { get; } = new();
 
+    public ConcurrentQueue<string> ConnectHosts { get; } = new();
+
     public async Task ConnectAsync(string host, int? port = 443, string? token = null, bool? useSsl = false, bool? createStatus = false)
     {
+        ConnectHosts.Enqueue(host);
         ConnectTokens.Enqueue(token);
-        if (ConnectHandler != null)
+        if (ConnectWithEndpointHandler != null)
+        {
+            await ConnectWithEndpointHandler(host, port, token, _cancelToken).ConfigureAwait(false);
+        }
+        else if (ConnectHandler != null)
         {
             await ConnectHandler().ConfigureAwait(false);
         }

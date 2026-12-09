@@ -32,7 +32,7 @@ namespace Mezon.Net.Sdk
 
         private readonly SemaphoreSlim _initializeGate = new SemaphoreSlim(1, 1);
         private readonly CancellationTokenSource _lifetimeCts = new CancellationTokenSource();
-        private TaskCompletionSource<bool>? _firstConnectTcs;
+        private volatile TaskCompletionSource<bool>? _firstConnectTcs;
         private CancellationToken _connectCancellationToken;
         private bool _readyInvoked;
         private int _disposed;
@@ -129,6 +129,8 @@ namespace Mezon.Net.Sdk
                 throw new ArgumentException("BotId and Token are required.");
             }
 
+            cancellationToken.ThrowIfCancellationRequested();
+
             if (!await _engine.LoginAsBotInternalAsync(Options.BotId, Options.Token, autoRefreshSession: true).ConfigureAwait(false))
             {
                 return false;
@@ -136,26 +138,60 @@ namespace Mezon.Net.Sdk
 
             _connectCancellationToken = cancellationToken;
             _readyInvoked = false;
-            _firstConnectTcs = new TaskCompletionSource<bool>(TaskCreationOptions.RunContinuationsAsynchronously);
+            var firstConnectTcs = new TaskCompletionSource<bool>(TaskCreationOptions.RunContinuationsAsynchronously);
+            _firstConnectTcs = firstConnectTcs;
 
-            await _engine.ConnectAsync().ConfigureAwait(false);
-            await AwaitFirstConnectAsync(_firstConnectTcs.Task, cancellationToken).ConfigureAwait(false);
+            try
+            {
+                await _engine.ConnectAsync(cancellationToken).ConfigureAwait(false);
+                await AwaitFirstConnectAsync(firstConnectTcs.Task, cancellationToken).ConfigureAwait(false);
+                return true;
+            }
+            catch
+            {
+                Interlocked.CompareExchange(ref _firstConnectTcs, null, firstConnectTcs);
+                firstConnectTcs.TrySetCanceled(cancellationToken);
+                _readyInvoked = false;
+                try
+                {
+                    await _engine.DisconnectAsync().ConfigureAwait(false);
+                }
+                catch
+                {
+                }
 
-            return true;
+                throw;
+            }
         }
 
         private static async Task AwaitFirstConnectAsync(Task<bool> connectTask, CancellationToken cancellationToken)
         {
-            if (!cancellationToken.CanBeCanceled)
+            if (cancellationToken.IsCancellationRequested)
+            {
+                cancellationToken.ThrowIfCancellationRequested();
+            }
+
+            if (!cancellationToken.CanBeCanceled || connectTask.IsCompleted)
             {
                 await connectTask.ConfigureAwait(false);
                 return;
             }
 
-            var cancelWait = new TaskCompletionSource<bool>();
-            using (cancellationToken.Register(state => ((TaskCompletionSource<bool>)state!).TrySetCanceled(), cancelWait))
+            var cancelWait = new TaskCompletionSource<bool>(TaskCreationOptions.RunContinuationsAsynchronously);
+            using (cancellationToken.Register(
+                static state =>
+                {
+                    var (tcs, token) = ((TaskCompletionSource<bool>, CancellationToken))state!;
+                    tcs.TrySetCanceled(token);
+                },
+                (cancelWait, cancellationToken)))
             {
                 var completed = await Task.WhenAny(connectTask, cancelWait.Task).ConfigureAwait(false);
+                if (!ReferenceEquals(completed, connectTask))
+                {
+                    _ = connectTask.ContinueWith(static t => _ = t.Exception, TaskContinuationOptions.OnlyOnFaulted | TaskContinuationOptions.ExecuteSynchronously);
+                }
+
                 await completed.ConfigureAwait(false);
             }
         }
@@ -176,7 +212,7 @@ namespace Mezon.Net.Sdk
             }
             catch (Exception ex)
             {
-                _firstConnectTcs?.TrySetException(ex);
+                firstConnect?.TrySetException(ex);
                 await _logger.ErrorAsync("Failed to initialize after socket connected.", ex).ConfigureAwait(false);
                 return;
             }
@@ -185,9 +221,20 @@ namespace Mezon.Net.Sdk
                 _initializeGate.Release();
             }
 
-            _firstConnectTcs?.TrySetResult(true);
+            if (firstConnect != null)
+            {
+                if (cancellationToken.IsCancellationRequested || !ReferenceEquals(_firstConnectTcs, firstConnect))
+                {
+                    return;
+                }
 
-            if (!_readyInvoked)
+                if (!firstConnect.TrySetResult(true) && firstConnect.Task.Status != TaskStatus.RanToCompletion)
+                {
+                    return;
+                }
+            }
+
+            if (!_readyInvoked && !cancellationToken.IsCancellationRequested && (firstConnect == null || ReferenceEquals(_firstConnectTcs, firstConnect)))
             {
                 _readyInvoked = true;
                 if (_readyEvent.HasSubscribers)

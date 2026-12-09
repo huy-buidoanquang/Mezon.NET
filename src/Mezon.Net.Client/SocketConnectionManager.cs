@@ -59,7 +59,7 @@ namespace Mezon.Net.Client
         public ConnectionState State { get; private set; }
         public CancellationToken CancelToken { get; private set; }
 
-        internal Task LifecycleTask => _lifecycleTcs?.Task ?? Task.CompletedTask;
+        internal Task LifecycleTask => _task ?? _lifecycleTcs?.Task ?? Task.CompletedTask;
 
 #pragma warning disable CS8618
         internal SocketConnectionManager(
@@ -211,7 +211,7 @@ namespace Mezon.Net.Client
                 }
 
                 var criticalError = Volatile.Read(ref _criticalError);
-                if (criticalError != null)
+                if (criticalError != null && !Volatile.Read(ref _userCancelled))
                 {
                     await InvokeSafeAsync(_reconnectStoppedEvent, criticalError).ConfigureAwait(false);
                 }
@@ -244,10 +244,47 @@ namespace Mezon.Net.Client
         public Task DisconnectAsync()
         {
             Cancel();
-            return _lifecycleTcs?.Task ?? Task.CompletedTask;
+            return _task ?? _lifecycleTcs?.Task ?? Task.CompletedTask;
         }
 
         public Task WaitAsync() => _readyPromise?.Task ?? Task.CompletedTask;
+
+        public Task WaitAsync(CancellationToken cancellationToken)
+        {
+            if (cancellationToken.IsCancellationRequested)
+            {
+                return Task.FromCanceled(cancellationToken);
+            }
+
+            var readyTask = _readyPromise?.Task ?? Task.CompletedTask;
+            if (!cancellationToken.CanBeCanceled || readyTask.IsCompleted)
+            {
+                return readyTask;
+            }
+
+            return WaitWithCancellationAsync(readyTask, cancellationToken);
+        }
+
+        private static async Task WaitWithCancellationAsync(Task readyTask, CancellationToken cancellationToken)
+        {
+            var cancelTcs = new TaskCompletionSource<bool>(TaskCreationOptions.RunContinuationsAsynchronously);
+            using (cancellationToken.Register(
+                static state =>
+                {
+                    var (tcs, token) = ((TaskCompletionSource<bool>, CancellationToken))state!;
+                    tcs.TrySetCanceled(token);
+                },
+                (cancelTcs, cancellationToken)))
+            {
+                var completed = await Task.WhenAny(readyTask, cancelTcs.Task).ConfigureAwait(false);
+                if (!ReferenceEquals(completed, readyTask))
+                {
+                    _ = readyTask.ContinueWith(static t => _ = t.Exception, TaskContinuationOptions.OnlyOnFaulted | TaskContinuationOptions.ExecuteSynchronously);
+                }
+
+                await completed.ConfigureAwait(false);
+            }
+        }
 
         public void Cancel()
         {

@@ -1,4 +1,10 @@
 using System;
+using System.Collections.Generic;
+using System.IO;
+using System.Net.Http;
+using System.Net.Sockets;
+using System.Net.WebSockets;
+using System.Security.Authentication;
 using System.Threading;
 using System.Threading.Tasks;
 using Mezon.Net.Abstractions;
@@ -114,11 +120,13 @@ namespace Mezon.Net.Client
 
         private async Task BeforeReconnectAsync(Exception? lastError, CancellationToken cancellationToken)
         {
-            if (SocketConnectionManager.IsUnauthorized(lastError))
+            var isUnauthorized = SocketConnectionManager.IsUnauthorized(lastError);
+            if (isUnauthorized)
             {
                 _forceRefreshBeforeReconnect = true;
             }
 
+            var wasForcedRefresh = _forceRefreshBeforeReconnect;
             try
             {
                 await Sessions.EnsureFreshAsync(force: _forceRefreshBeforeReconnect, cancellationToken).ConfigureAwait(false);
@@ -133,6 +141,65 @@ namespace Mezon.Net.Client
                 await _logger.WarningAsync("Session refresh before reconnect failed.", ex).ConfigureAwait(false);
                 throw;
             }
+
+            if (!isUnauthorized
+                && !wasForcedRefresh
+                && !cancellationToken.IsCancellationRequested
+                && (IsEndpointFailoverCandidate(lastError) || lastError is OperationCanceledException))
+            {
+                await Sessions.TryResolveHealthyEndpointAsync(ApiClient.CurrentTransportHost, cancellationToken).ConfigureAwait(false);
+            }
+        }
+
+        internal static bool IsEndpointFailoverCandidate(Exception? ex)
+        {
+            if (ex == null || SocketConnectionManager.IsUnauthorized(ex))
+            {
+                return false;
+            }
+
+            var matched = false;
+            var queue = new Queue<Exception>();
+            queue.Enqueue(ex);
+            while (queue.Count > 0)
+            {
+                var current = queue.Dequeue();
+                if (SocketConnectionManager.IsUnauthorized(current)
+                    || current is SocketClosedException { CloseCode: 4006 or 4014 })
+                {
+                    return false;
+                }
+
+                if (current is TimeoutException
+                    || current is SocketException
+                    || current is WebSocketException
+                    || current is HttpRequestException
+                    || current is IOException
+                    || current is AuthenticationException
+                    || current is NetworkTransportException
+                    || current is MezonConnectionException
+                    || current is SocketClosedException)
+                {
+                    matched = true;
+                }
+
+                if (current is AggregateException aggregate)
+                {
+                    foreach (var inner in aggregate.InnerExceptions)
+                    {
+                        if (inner != null)
+                        {
+                            queue.Enqueue(inner);
+                        }
+                    }
+                }
+                else if (current.InnerException != null)
+                {
+                    queue.Enqueue(current.InnerException);
+                }
+            }
+
+            return matched;
         }
 
         private async Task OnDisconnectingAsync(Exception ex)
@@ -246,11 +313,55 @@ namespace Mezon.Net.Client
             return ApiClient.Heartbeat(options);
         }
 
-        public override async Task ConnectAsync()
+        public override Task ConnectAsync() => ConnectAsync(CancellationToken.None);
+
+        public async Task ConnectAsync(CancellationToken cancellationToken)
         {
-            _forceRefreshBeforeReconnect = false;
-            await _connection.ConnectAsync().ConfigureAwait(false);
-            await _connection.WaitAsync().ConfigureAwait(false);
+            for (var attempt = 0; attempt < 2; attempt++)
+            {
+                cancellationToken.ThrowIfCancellationRequested();
+                await _connection.ConnectAsync().ConfigureAwait(false);
+                if (attempt == 0)
+                {
+                    _forceRefreshBeforeReconnect = false;
+                }
+
+                try
+                {
+                    await _connection.WaitAsync(cancellationToken).ConfigureAwait(false);
+                    return;
+                }
+                catch (Exception ex)
+                {
+                    await SafeDisconnectAfterFailedConnectAsync().ConfigureAwait(false);
+
+                    if (attempt == 0
+                        && !cancellationToken.IsCancellationRequested
+                        && IsEndpointFailoverCandidate(ex))
+                    {
+                        var resolution = await Sessions
+                            .TryResolveHealthyEndpointAsync(ApiClient.CurrentTransportHost, cancellationToken)
+                            .ConfigureAwait(false);
+                        if (resolution.EndpointChanged)
+                        {
+                            continue;
+                        }
+                    }
+
+                    throw;
+                }
+            }
+        }
+
+        private async Task SafeDisconnectAfterFailedConnectAsync()
+        {
+            try
+            {
+                await _connection.DisconnectAsync().ConfigureAwait(false);
+            }
+            catch
+            {
+            }
         }
 
         public override async Task DisconnectAsync()
@@ -367,6 +478,11 @@ namespace Mezon.Net.Client
         {
             _connection.ReconnectBaseDelayMs = delayMs;
             _connection.MaxReconnectDelayMs = delayMs;
+        }
+
+        internal void SetHealthyEndpointCooldownForTests(int cooldownMs)
+        {
+            Sessions.HealthyEndpointMinIntervalMs = cooldownMs;
         }
 
         internal override async ValueTask DisposeAsync(bool disposing)

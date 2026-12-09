@@ -73,6 +73,11 @@ namespace Mezon.Net.Client
             {
                 _sessionManager.SessionRefreshed += session =>
                 {
+                    if (!string.IsNullOrWhiteSpace(session.ApiUrl))
+                    {
+                        restApiClient.ConfigureApiBasePath(session.ApiUrl!);
+                    }
+
                     restApiClient.UpdateAuthToken(session.AuthToken);
                     return Task.CompletedTask;
                 };

@@ -1,4 +1,6 @@
 using System;
+using System.Diagnostics;
+using System.Net;
 using System.Threading;
 using System.Threading.Tasks;
 using Mezon.Net.Abstractions;
@@ -21,19 +23,23 @@ namespace Mezon.Net.Client
     {
         private readonly SemaphoreSlim _sessionLock = new SemaphoreSlim(1, 1);
         private readonly CancellationTokenSource _disposeCts = new CancellationTokenSource();
-        private readonly IMezonApiClient _apiClient;
+        private readonly MezonApiClient _apiClient;
         private readonly MezonApiClientOptions _options;
         private readonly Logger _logger;
 
+        internal const int DefaultHealthyEndpointMinIntervalMs = 15_000;
         private const int RefreshTimeBufferInSeconds = 30;
 
         private volatile ISession _session;
         private Task<bool>? _refreshTask;
         private volatile bool _autoRefreshSession;
         private int _isDisposed;
+        private long _lastHealthyEndpointTicks;
         private IMezonApiClient? _socketApi;
         private Func<bool>? _isSocketConnected;
         private AppCredentials? _appCredentials;
+
+        internal int HealthyEndpointMinIntervalMs { get; set; } = DefaultHealthyEndpointMinIntervalMs;
 
         public event Func<ISession, Task>? SessionRefreshed;
 
@@ -227,6 +233,7 @@ namespace Mezon.Net.Client
                 }
 
                 _session = Session.NullSession();
+                Volatile.Write(ref _lastHealthyEndpointTicks, 0);
             }
             finally
             {
@@ -255,6 +262,170 @@ namespace Mezon.Net.Client
 
             return await WaitWithCancellationAsync(TryRefreshSessionAsync(), cancellationToken).ConfigureAwait(false);
         }
+
+        internal async Task<HealthyEndpointResolution> TryResolveHealthyEndpointAsync(
+            string? failedHostOrEndpoint,
+            CancellationToken cancellationToken = default,
+            int? reasonCode = null,
+            string? geoIp = null)
+        {
+            cancellationToken.ThrowIfCancellationRequested();
+            if (_isDisposed != 0)
+            {
+                return default;
+            }
+
+            var before = _session;
+            var credential = !string.IsNullOrWhiteSpace(before.SessionId)
+                ? before.SessionId
+                : before.AuthToken;
+            if (string.IsNullOrWhiteSpace(credential))
+            {
+                return default;
+            }
+
+            var nowTicks = Stopwatch.GetTimestamp() | 1L;
+            var minIntervalMs = HealthyEndpointMinIntervalMs;
+            if (!TryReserveHealthyEndpointSlot(nowTicks, minIntervalMs, out var previousTicks))
+            {
+                return default;
+            }
+
+            var targetEndpoint = !string.IsNullOrWhiteSpace(failedHostOrEndpoint)
+                ? failedHostOrEndpoint
+                : (!string.IsNullOrWhiteSpace(before.TcpUrl) ? before.TcpUrl : before.WsUrl);
+            var currentEndpointId = HealthyEndpointResolver.ResolveEndpointId(targetEndpoint);
+            var timeoutMs = _options.ApiTimeoutInMilliseconds > 0 ? _options.ApiTimeoutInMilliseconds : 7000;
+
+            HealthyEndpointPayload? payload;
+            try
+            {
+                using var timeoutCts = new CancellationTokenSource(timeoutMs);
+                using var linkedCts = CancellationTokenSource.CreateLinkedTokenSource(cancellationToken, _disposeCts.Token, timeoutCts.Token);
+                payload = await _apiClient.GetHealthyEndpointAsync(
+                    credential,
+                    currentEndpointId,
+                    reasonCode,
+                    geoIp,
+                    new RequestOptions { CancelToken = linkedCts.Token }).ConfigureAwait(false);
+            }
+            catch (ObjectDisposedException) when (_isDisposed != 0)
+            {
+                return default;
+            }
+            catch (HttpException ex) when (ex.HttpCode == HttpStatusCode.Unauthorized || ex.HttpCode == HttpStatusCode.Forbidden)
+            {
+                await _logger.WarningAsync("Healthy endpoint request returned unauthorized; falling back to session refresh.", ex).ConfigureAwait(false);
+                var renewed = false;
+                try
+                {
+                    renewed = await EnsureFreshAsync(force: true, cancellationToken).ConfigureAwait(false);
+                }
+                catch (OperationCanceledException) when (cancellationToken.IsCancellationRequested)
+                {
+                    Interlocked.CompareExchange(ref _lastHealthyEndpointTicks, previousTicks, nowTicks);
+                    throw;
+                }
+                catch (Exception refreshEx)
+                {
+                    await _logger.WarningAsync("Fallback session refresh after healthy endpoint rejection failed.", refreshEx).ConfigureAwait(false);
+                }
+
+                return new HealthyEndpointResolution(HasSocketEndpointChanged(before, _session), renewed, calledGateway: true);
+            }
+            catch (OperationCanceledException) when (cancellationToken.IsCancellationRequested)
+            {
+                Interlocked.CompareExchange(ref _lastHealthyEndpointTicks, previousTicks, nowTicks);
+                throw;
+            }
+            catch (Exception ex)
+            {
+                await _logger.WarningAsync("Healthy endpoint request failed.", ex).ConfigureAwait(false);
+                return new HealthyEndpointResolution(endpointChanged: false, renewed: false, calledGateway: true);
+            }
+
+            if (payload == null || !payload.HasAnyEndpointData)
+            {
+                return new HealthyEndpointResolution(endpointChanged: false, renewed: false, calledGateway: true);
+            }
+
+            var adoptSessionId = _appCredentials == null && !string.IsNullOrWhiteSpace(before.SessionId)
+                ? payload.SessionId
+                : null;
+            var updated = ApplyHealthyEndpoint(before, payload, adoptSessionId);
+            var socketChanged = HasSocketEndpointChanged(before, updated);
+            var sessionChanged = socketChanged
+                || !string.Equals(before.ApiUrl, updated.ApiUrl, StringComparison.OrdinalIgnoreCase)
+                || !string.Equals(before.SessionId, updated.SessionId, StringComparison.Ordinal);
+
+            if (!sessionChanged)
+            {
+                return new HealthyEndpointResolution(endpointChanged: false, renewed: false, calledGateway: true);
+            }
+
+            try
+            {
+                await _sessionLock.WaitAsync(cancellationToken).ConfigureAwait(false);
+                try
+                {
+                    if (!ReferenceEquals(_session, before))
+                    {
+                        return new HealthyEndpointResolution(HasSocketEndpointChanged(before, _session), renewed: false, calledGateway: true);
+                    }
+
+                    _session = updated;
+                }
+                finally
+                {
+                    _sessionLock.Release();
+                }
+            }
+            catch (ObjectDisposedException) when (_isDisposed != 0)
+            {
+                return default;
+            }
+
+            await RaiseSessionRefreshedAsync(updated).ConfigureAwait(false);
+            return new HealthyEndpointResolution(socketChanged, renewed: false, calledGateway: true);
+        }
+
+        private bool TryReserveHealthyEndpointSlot(long nowTicks, int minIntervalMs, out long previousTicks)
+        {
+            while (true)
+            {
+                var lastTicks = Volatile.Read(ref _lastHealthyEndpointTicks);
+                if (minIntervalMs > 0 && lastTicks != 0 && IsWithinCooldown(nowTicks - lastTicks, Stopwatch.Frequency, minIntervalMs))
+                {
+                    previousTicks = lastTicks;
+                    return false;
+                }
+
+                if (Interlocked.CompareExchange(ref _lastHealthyEndpointTicks, nowTicks, lastTicks) == lastTicks)
+                {
+                    previousTicks = lastTicks;
+                    return true;
+                }
+            }
+        }
+
+        internal static bool IsWithinCooldown(long elapsedTicks, long frequency, int minIntervalMs)
+        {
+            if (minIntervalMs <= 0 || frequency <= 0 || elapsedTicks < 0)
+            {
+                return false;
+            }
+
+            return (double)elapsedTicks * 1000.0 / frequency < minIntervalMs;
+        }
+
+        private static ISession ApplyHealthyEndpoint(ISession current, HealthyEndpointPayload payload, string? sessionId)
+            => current is Session concreteSession
+                ? concreteSession.WithEndpoints(payload.ApiUrl, payload.WsUrl, payload.TcpUrl, sessionId)
+                : new EndpointOverriddenSession(current, payload.ApiUrl, payload.WsUrl, payload.TcpUrl, sessionId);
+
+        private static bool HasSocketEndpointChanged(ISession before, ISession after)
+            => !string.Equals(before.TcpUrl, after.TcpUrl, StringComparison.OrdinalIgnoreCase)
+                || !string.Equals(before.WsUrl, after.WsUrl, StringComparison.OrdinalIgnoreCase);
 
         private static async Task<bool> WaitWithCancellationAsync(Task<bool> task, CancellationToken cancellationToken)
         {

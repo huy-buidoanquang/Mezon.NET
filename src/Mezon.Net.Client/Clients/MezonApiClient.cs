@@ -29,6 +29,7 @@ namespace Mezon.Net.Client
         private CancellationTokenSource _loginCancelToken = new CancellationTokenSource();
 
         private readonly RestClientProvider _restClientProvider;
+        private string? _basePath;
         internal RequestQueue RequestQueue { get; }
 
         public LoginState LoginState { get; private set; }
@@ -63,7 +64,16 @@ namespace Mezon.Net.Client
         {
             RestClient?.Dispose();
             RestClient = _restClientProvider(gatewayBasePath);
+            _basePath = gatewayBasePath;
             RestClient.SetHeader("Accept", "*/*");
+            if (LoginState == LoginState.LoggedIn)
+            {
+                RestClient.SetCancelToken(_loginCancelToken.Token);
+                if (TokenType != TokenType.Webhook && !string.IsNullOrEmpty(AuthToken))
+                {
+                    RestClient.SetHeader("Authorization", GetPrefixedToken(TokenType, AuthToken));
+                }
+            }
         }
 
         internal static string GetPrefixedToken(TokenType tokenType, string token)
@@ -322,7 +332,8 @@ namespace Mezon.Net.Client
 
         public void ConfigureApiBasePath(string apiBasePath)
         {
-            if (!string.IsNullOrWhiteSpace(apiBasePath))
+            if (!string.IsNullOrWhiteSpace(apiBasePath)
+                && !string.Equals(_basePath, apiBasePath, StringComparison.OrdinalIgnoreCase))
             {
                 ConfigureGatewayBasePath(apiBasePath);
             }
@@ -412,6 +423,24 @@ namespace Mezon.Net.Client
             AddBasicAuthHeader(basicAuthUsername, basicAuthPassword, options);
             options.RequestHeaders.Add("Accept", new[] { "application/x-protobuf" });
             return MezonSession.Parser.ParseFrom(await SendJsonAsync("POST", "/v2/apps/authenticate/token", body, options: options));
+        }
+
+        internal async Task<HealthyEndpointPayload?> GetHealthyEndpointAsync(
+            string bearerToken,
+            int currentEndpointId,
+            int? reasonCode = null,
+            string? geoIp = null,
+            RequestOptions? options = null)
+        {
+            Check.NotNullOrEmpty(bearerToken, nameof(bearerToken));
+            options = RequestOptions.CreateOrClone(options);
+            options.IgnoreState = true;
+            options.RequestHeaders["Authorization"] = new[] { $"Bearer {bearerToken.Trim()}" };
+            options.RequestHeaders["Accept"] = new[] { "application/json" };
+
+            var endpoint = HealthyEndpointResolver.BuildEndpointPath(currentEndpointId, reasonCode, geoIp);
+            using var stream = await SendAsync("GET", endpoint, options: options).ConfigureAwait(false);
+            return await HealthyEndpointPayload.ParseAsync(stream, options.CancelToken).ConfigureAwait(false);
         }
 
         #region Socket API stubs

@@ -1,5 +1,18 @@
 # Changelog
 
+## 2.3.0
+
+### Added
+
+- Automatic socket endpoint failover via gateway `GET /v2/healthy/endpoint?current_endpoint_id=<id>` (mapping `sock.mezon.ai` → `1`, `sock2.mezon.ai` → `2`, `sock3.mezon.ai` → `3`, other/dev → `0`), triggered on non-auth transport connect/reconnect failures (`TimeoutException`, `SocketException`, `WebSocketException`, `HttpRequestException`, `IOException`, heartbeat timeout) for both initial `ConnectAsync()` / `LoginAsync()` and mid-session auto-reconnects while keeping bot JWT handshake auth intact.
+- Minimum 15 s cooldown between `/v2/healthy/endpoint` calls and automatic `401`/`403` fallback to forced session refresh (`EnsureFreshAsync(force: true)`) without interrupting reconnect.
+- `Mezon.Net.Client.MezonClient.ConnectAsync(CancellationToken)` overload to cancel an initial connect attempt cleanly.
+
+### Fixed
+
+- `Mezon.Net.Client.MezonClient.ConnectAsync()` and `Mezon.Net.Sdk.MezonClient.LoginAsync()` now stop and clean up the background `SocketConnectionManager` loop before rethrowing on timeout, cancellation, or initial connection/initialization failure (without raising `ReconnectStopped`), allowing callers with retry loops to call `ConnectAsync()` / `LoginAsync()` again without hitting `InvalidOperationException: Cannot start an already running client.`.
+- `SocketConnectionManager.DisconnectAsync()` now awaits the connection loop task itself so subsequent `ConnectAsync()` calls cannot race loop teardown.
+
 ## 2.2.1
 
 ### Fixed

@@ -44,10 +44,20 @@ namespace Mezon.Net.Client
         private readonly AsyncEvent<Func<Exception, Task>> _socketDisconnected = new AsyncEvent<Func<Exception, Task>>();
 
         private CancellationTokenSource? _connectCancelToken;
+        private volatile string? _lastConnectHost;
 
         internal IMezonNetworkTransporter NetworkTransporter { get; }
 
         private Func<ISession>? _sessionAccessor;
+
+        internal string CurrentTransportHost
+        {
+            get
+            {
+                var lastHost = _lastConnectHost;
+                return !string.IsNullOrWhiteSpace(lastHost) ? lastHost! : GetTransportEndpoint().host;
+            }
+        }
 
         internal void ConfigureSessionAccessor(Func<ISession> sessionAccessor)
             => _sessionAccessor = sessionAccessor ?? throw new ArgumentNullException(nameof(sessionAccessor));
@@ -127,6 +137,7 @@ namespace Mezon.Net.Client
                 NetworkTransporter.SetCancelToken(_connectCancelToken.Token);
                 var socketOptions = (MezonSocketClientOptions)MezonOptions;
                 var (host, port, token) = GetTransportEndpoint();
+                _lastConnectHost = host;
                 await NetworkTransporter.ConnectAsync(host, port, token, useSsl: socketOptions.UseSSL, createStatus: socketOptions.CreateStatusOnConnect).ConfigureAwait(false);
                 ConnectionState = ConnectionState.Connected;
             }
