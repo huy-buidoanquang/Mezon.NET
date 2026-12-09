@@ -1,3 +1,4 @@
+using System.Collections.Concurrent;
 using System.Net;
 using System.Text;
 using Mezon.Net.Abstractions;
@@ -14,6 +15,7 @@ internal sealed class FakeRestClient : IRestClient
     public int ResponseDelayMs { get; set; }
     public int CallCount => Volatile.Read(ref _callCount);
     public Dictionary<string, string> Headers { get; } = new();
+    public ConcurrentQueue<RecordedRestRequest> Requests { get; } = new();
 
     public void SetHeader(string key, string value) => Headers[key] = value;
 
@@ -22,17 +24,27 @@ internal sealed class FakeRestClient : IRestClient
     }
 
     public Task<HttpResponse> SendAsync(string method, string endpoint, CancellationToken cancelToken, bool headerOnly = false, IEnumerable<KeyValuePair<string, IEnumerable<string>>>? requestHeaders = null)
-        => RespondAsync(method, endpoint, cancelToken);
+        => RespondAsync(method, endpoint, cancelToken, requestHeaders);
 
     public Task<HttpResponse> SendAsync(string method, string endpoint, string json, CancellationToken cancelToken, bool headerOnly = false, IEnumerable<KeyValuePair<string, IEnumerable<string>>>? requestHeaders = null)
-        => RespondAsync(method, endpoint, cancelToken);
+        => RespondAsync(method, endpoint, cancelToken, requestHeaders);
 
     public Task<HttpResponse> SendAsync(string method, string endpoint, IReadOnlyDictionary<string, object> multipartParams, CancellationToken cancelToken, bool headerOnly = false, IEnumerable<KeyValuePair<string, IEnumerable<string>>>? requestHeaders = null)
-        => RespondAsync(method, endpoint, cancelToken);
+        => RespondAsync(method, endpoint, cancelToken, requestHeaders);
 
-    private async Task<HttpResponse> RespondAsync(string method, string endpoint, CancellationToken cancelToken)
+    private async Task<HttpResponse> RespondAsync(string method, string endpoint, CancellationToken cancelToken, IEnumerable<KeyValuePair<string, IEnumerable<string>>>? requestHeaders)
     {
         Interlocked.Increment(ref _callCount);
+        var headerSnapshot = new Dictionary<string, string[]>(StringComparer.OrdinalIgnoreCase);
+        if (requestHeaders != null)
+        {
+            foreach (var pair in requestHeaders)
+            {
+                headerSnapshot[pair.Key] = pair.Value.ToArray();
+            }
+        }
+
+        Requests.Enqueue(new RecordedRestRequest(method, endpoint, headerSnapshot));
         if (ResponseDelayMs > 0)
         {
             await Task.Delay(ResponseDelayMs, cancelToken);
@@ -54,6 +66,20 @@ internal sealed class FakeRestClient : IRestClient
     }
 }
 
+internal sealed class RecordedRestRequest
+{
+    public RecordedRestRequest(string method, string endpoint, IReadOnlyDictionary<string, string[]> headers)
+    {
+        Method = method;
+        Endpoint = endpoint;
+        Headers = headers;
+    }
+
+    public string Method { get; }
+    public string Endpoint { get; }
+    public IReadOnlyDictionary<string, string[]> Headers { get; }
+}
+
 internal static class TestJwt
 {
     /// <summary>Unsigned JWT with the claims <see cref="Session"/> reads (exp, uid, usn).</summary>
@@ -64,14 +90,20 @@ internal static class TestJwt
         return $"{header}.{payload}.";
     }
 
-    public static Mezon.Net.Internal.Api.Session CreateSession(TimeSpan lifetime, string sessionId)
+    public static Mezon.Net.Internal.Api.Session CreateSession(
+        TimeSpan lifetime,
+        string sessionId,
+        string tcpUrl = "127.0.0.1:9000",
+        string wsUrl = "127.0.0.1:9000",
+        string apiUrl = "")
         => new()
         {
             SessionId = sessionId,
             Token = Create(DateTimeOffset.UtcNow.Add(lifetime)),
             RefreshToken = Create(DateTimeOffset.UtcNow.AddDays(1)),
-            TcpUrl = "127.0.0.1:9000",
-            WsUrl = "127.0.0.1:9000",
+            TcpUrl = tcpUrl,
+            WsUrl = wsUrl,
+            ApiUrl = apiUrl,
         };
 
     private static string Encode(string json)

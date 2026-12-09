@@ -53,6 +53,27 @@ namespace Mezon.Net.Client
             ExpiresAt = DateTimeOffset.UtcNow.ToUnixTimeSeconds();
         }
 
+        private Session(Session source, string? apiUrl, string? wsUrl, string? tcpUrl, string? sessionId)
+        {
+            SessionId = !string.IsNullOrWhiteSpace(sessionId) ? sessionId! : source.SessionId;
+            AuthToken = source.AuthToken;
+            RefreshToken = source.RefreshToken;
+            Created = source.Created;
+            CreatedAt = source.CreatedAt;
+            ExpiresAt = source.ExpiresAt;
+            RefreshExpiresAt = source.RefreshExpiresAt;
+            Username = source.Username;
+            UserId = source.UserId;
+            IsRemember = source.IsRemember;
+            ApiUrl = !string.IsNullOrWhiteSpace(apiUrl) ? apiUrl : source.ApiUrl;
+            WsUrl = !string.IsNullOrWhiteSpace(wsUrl) ? wsUrl : source.WsUrl;
+            TcpUrl = !string.IsNullOrWhiteSpace(tcpUrl) ? tcpUrl : source.TcpUrl;
+            IdToken = source.IdToken;
+        }
+
+        internal Session WithEndpoints(string? apiUrl, string? wsUrl, string? tcpUrl, string? sessionId)
+            => new Session(this, apiUrl, wsUrl, tcpUrl, sessionId);
+
         public void InitializeSession()
         {
             Check.NotNullOrEmpty(AuthToken, nameof(AuthToken));
@@ -133,5 +154,39 @@ namespace Mezon.Net.Client
         {
             return new Session();
         }
+    }
+
+    internal sealed class EndpointOverriddenSession : ISession
+    {
+        private readonly ISession _inner;
+
+        public EndpointOverriddenSession(ISession inner, string? apiUrl, string? wsUrl, string? tcpUrl, string? sessionId)
+        {
+            _inner = inner;
+            ApiUrl = !string.IsNullOrWhiteSpace(apiUrl) ? apiUrl : inner.ApiUrl;
+            WsUrl = !string.IsNullOrWhiteSpace(wsUrl) ? wsUrl : inner.WsUrl;
+            TcpUrl = !string.IsNullOrWhiteSpace(tcpUrl) ? tcpUrl : inner.TcpUrl;
+            SessionId = !string.IsNullOrWhiteSpace(sessionId) ? sessionId! : inner.SessionId;
+        }
+
+        public string SessionId { get; }
+        public string AuthToken => _inner.AuthToken;
+        public string RefreshToken => _inner.RefreshToken;
+        public bool Created => _inner.Created;
+        public long CreatedAt => _inner.CreatedAt;
+        public long ExpiresAt => _inner.ExpiresAt;
+        public long RefreshExpiresAt => _inner.RefreshExpiresAt;
+        public string? Username => _inner.Username;
+        public string? UserId => _inner.UserId;
+        public bool IsRemember => _inner.IsRemember;
+        public string? ApiUrl { get; }
+        public string? WsUrl { get; }
+        public string? TcpUrl { get; }
+        public string? IdToken => _inner.IdToken;
+
+        public bool IsExpiredSoon(int seconds) => _inner.IsExpiredSoon(seconds);
+        public bool IsRefreshExpiredSoon(int seconds) => _inner.IsRefreshExpiredSoon(seconds);
+        public bool IsExpired() => _inner.IsExpired();
+        public bool IsRefreshExpired() => _inner.IsRefreshExpired();
     }
 }
