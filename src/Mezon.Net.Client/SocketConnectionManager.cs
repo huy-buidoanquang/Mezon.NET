@@ -19,6 +19,8 @@ namespace Mezon.Net.Client
         private readonly AsyncEvent<Func<Exception, Task>> _disconnectedEvent = new AsyncEvent<Func<Exception, Task>>();
         public event Func<Exception, Task> Reconnecting { add { _reconnectingEvent.Add(value); } remove { _reconnectingEvent.Remove(value); } }
         private readonly AsyncEvent<Func<Exception, Task>> _reconnectingEvent = new AsyncEvent<Func<Exception, Task>>();
+        public event Func<Exception, Task> ReconnectStopped { add { _reconnectStoppedEvent.Add(value); } remove { _reconnectStoppedEvent.Remove(value); } }
+        private readonly AsyncEvent<Func<Exception, Task>> _reconnectStoppedEvent = new AsyncEvent<Func<Exception, Task>>();
 
         /// <summary>Consecutive unauthorized closes after which reconnecting stops with a critical error.</summary>
         internal const int MaxConsecutiveAuthFailures = 3;
@@ -37,6 +39,8 @@ namespace Mezon.Net.Client
         private CancellationTokenSource? _connectionCancelToken;
         private Task? _task;
         private TaskCompletionSource<object?>? _lifecycleTcs;
+        private Exception? _criticalError;
+        private bool _userCancelled;
 
         private bool _isDisposed;
 
@@ -112,6 +116,8 @@ namespace Mezon.Net.Client
             }
 
             await AcquireConnectionLock().ConfigureAwait(false);
+            Volatile.Write(ref _criticalError, null);
+            Volatile.Write(ref _userCancelled, false);
             var reconnectCancelToken = new CancellationTokenSource();
             var previousReconnectCancelToken = Interlocked.Exchange(ref _reconnectCancelToken, reconnectCancelToken);
             previousReconnectCancelToken?.Dispose();
@@ -133,11 +139,20 @@ namespace Mezon.Net.Client
                 while (!reconnectCancelToken.IsCancellationRequested)
                 {
                     long connectedAt = 0;
+                    var beforeReconnectFailed = false;
                     try
                     {
                         if (attempt++ > 0 && _beforeReconnect != null)
                         {
-                            await _beforeReconnect(lastError, reconnectCancelToken.Token).ConfigureAwait(false);
+                            try
+                            {
+                                await _beforeReconnect(lastError, reconnectCancelToken.Token).ConfigureAwait(false);
+                            }
+                            catch
+                            {
+                                beforeReconnectFailed = true;
+                                throw;
+                            }
                         }
 
                         await ConnectInternalAsync(reconnectCancelToken).ConfigureAwait(false);
@@ -147,14 +162,15 @@ namespace Mezon.Net.Client
                     catch (OperationCanceledException ex)
                     {
                         lastError = ex;
-                        await DisconnectInternalAsync(ex, !reconnectCancelToken.IsCancellationRequested).ConfigureAwait(false);
                     }
                     catch (Exception ex)
                     {
                         lastError = ex;
-                        var isReconnecting = !reconnectCancelToken.IsCancellationRequested;
-                        await LogSafeAsync(isReconnecting ? LogLevel.Warning : LogLevel.Error, "Socket connection failed.", ex).ConfigureAwait(false);
-                        await DisconnectInternalAsync(ex, isReconnecting).ConfigureAwait(false);
+                        if (!beforeReconnectFailed)
+                        {
+                            var isReconnecting = !reconnectCancelToken.IsCancellationRequested;
+                            await LogSafeAsync(isReconnecting ? LogLevel.Warning : LogLevel.Error, "Socket connection failed.", ex).ConfigureAwait(false);
+                        }
                     }
 
                     if (connectedAt != 0 && ElapsedMilliseconds(connectedAt) >= StableConnectionThresholdMs)
@@ -163,7 +179,11 @@ namespace Mezon.Net.Client
                     }
 
                     consecutiveAuthFailures = IsUnauthorized(lastError) ? consecutiveAuthFailures + 1 : 0;
-                    if (consecutiveAuthFailures >= MaxConsecutiveAuthFailures)
+                    var authLimitReached = consecutiveAuthFailures >= MaxConsecutiveAuthFailures;
+                    var willReconnect = !reconnectCancelToken.IsCancellationRequested && !authLimitReached;
+                    await DisconnectInternalAsync(lastError ?? new OperationCanceledException(), willReconnect).ConfigureAwait(false);
+
+                    if (authLimitReached)
                     {
                         await LogSafeAsync(
                             LogLevel.Error,
@@ -189,6 +209,12 @@ namespace Mezon.Net.Client
 
                     nextReconnectDelay = Math.Max(1, Math.Min(MaxReconnectDelayMs, (nextReconnectDelay * 2) + jitter.Next(-250, 250)));
                 }
+
+                var criticalError = Volatile.Read(ref _criticalError);
+                if (criticalError != null)
+                {
+                    await InvokeSafeAsync(_reconnectStoppedEvent, criticalError).ConfigureAwait(false);
+                }
             }
             finally
             {
@@ -206,7 +232,7 @@ namespace Mezon.Net.Client
             {
                 if (current is NetworkTransportUnauthorizationException
                     || current is MezonAuthenticationException
-                    || current is HttpException { HttpCode: System.Net.HttpStatusCode.Unauthorized })
+                    || current is HttpException { HttpCode: System.Net.HttpStatusCode.Unauthorized or System.Net.HttpStatusCode.Forbidden })
                 {
                     return true;
                 }
@@ -225,6 +251,7 @@ namespace Mezon.Net.Client
 
         public void Cancel()
         {
+            Volatile.Write(ref _userCancelled, true);
             _readyPromise?.TrySetCanceled();
             _connectionPromise?.TrySetCanceled();
             TryCancel(Volatile.Read(ref _reconnectCancelToken));
@@ -240,6 +267,11 @@ namespace Mezon.Net.Client
 
         public void CriticalError(Exception ex)
         {
+            if (!Volatile.Read(ref _userCancelled))
+            {
+                Interlocked.CompareExchange(ref _criticalError, ex, null);
+            }
+
             TryCancel(Volatile.Read(ref _reconnectCancelToken));
             Error(ex);
         }

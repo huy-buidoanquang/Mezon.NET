@@ -1,5 +1,25 @@
 # Changelog
 
+## 2.2.0
+
+### Fixed
+
+- `MezonClient.BeforeReconnectAsync` now propagates session refresh failures instead of connecting with an expired
+  session token, preventing transient gateway timeouts or 5xx responses from triggering 3 consecutive socket `401`
+  rejections and permanently halting auto-reconnect (F-250).
+- Forced session refresh after a socket `401` is retained across subsequent transient refresh failures until a refresh
+  succeeds.
+- `SocketConnectionManager` no longer raises `Reconnecting` on the final fatal auth failure that stops the reconnect
+  loop, and treats gateway `403 Forbidden` on re-authentication as an authorization rejection.
+- `SessionManager.EnsureFreshAsync` now honors caller cancellation (so `DisconnectAsync` does not block behind a hung
+  auth request) and cancels in-flight re-authentication on dispose.
+
+### Added
+
+- `MezonClient.ReconnectStopped` event on both `Mezon.Net.Client.MezonClient` and `Mezon.Net.Sdk.MezonClient`, raised
+  when automatic reconnection terminates permanently due to a critical error (session close `4006`/`4014` or repeated
+  auth rejections), and not raised on user-initiated `DisconnectAsync` / `DisposeAsync`.
+
 ## 2.1.0
 
 ### Added

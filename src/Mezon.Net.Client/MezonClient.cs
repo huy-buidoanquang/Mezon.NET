@@ -16,6 +16,7 @@ namespace Mezon.Net.Client
         private readonly RealtimeEventDispatcher? _dispatcher;
         private Task? _heartbeatTask;
         private long _lastMessageTime;
+        private volatile bool _forceRefreshBeforeReconnect;
         internal int? HandlerTimeout { get; private set; }
         public ISession CurrentSession => SessionManager.CurrentSession();
 
@@ -70,6 +71,7 @@ namespace Mezon.Net.Client
             _connection.Connected += SocketConnectedHandlerAsync;
             _connection.Disconnected += SocketDisconnectedHandlerAsync;
             _connection.Reconnecting += SocketReconnectingHandlerAsync;
+            _connection.ReconnectStopped += SocketReconnectStoppedHandlerAsync;
             ApiClient.MessageReceived += SocketMessageHandlerAsync;
             // TODO: Add socket send logging
             ApiClient.SocketMessageSent += async msg => await _logger.DebugAsync(msg).ConfigureAwait(false);
@@ -110,19 +112,26 @@ namespace Mezon.Net.Client
             }
         }
 
-        /// <summary>
-        /// Renews the session before a reconnect attempt: always after the server rejected the token, otherwise only
-        /// when it is about to expire. Never throws, so a failed refresh still counts the connect attempt.
-        /// </summary>
         private async Task BeforeReconnectAsync(Exception? lastError, CancellationToken cancellationToken)
         {
+            if (SocketConnectionManager.IsUnauthorized(lastError))
+            {
+                _forceRefreshBeforeReconnect = true;
+            }
+
             try
             {
-                await Sessions.EnsureFreshAsync(force: SocketConnectionManager.IsUnauthorized(lastError)).ConfigureAwait(false);
+                await Sessions.EnsureFreshAsync(force: _forceRefreshBeforeReconnect, cancellationToken).ConfigureAwait(false);
+                _forceRefreshBeforeReconnect = false;
+            }
+            catch (OperationCanceledException) when (cancellationToken.IsCancellationRequested)
+            {
+                throw;
             }
             catch (Exception ex)
             {
                 await _logger.WarningAsync("Session refresh before reconnect failed.", ex).ConfigureAwait(false);
+                throw;
             }
         }
 
@@ -161,6 +170,11 @@ namespace Mezon.Net.Client
         private async Task SocketReconnectingHandlerAsync(Exception ex)
         {
             _ = ObserveLifecycleEventAsync(TimedInvokeAsync(_reconnectingEvent, nameof(Reconnecting), ex), nameof(Reconnecting));
+        }
+
+        private async Task SocketReconnectStoppedHandlerAsync(Exception ex)
+        {
+            _ = ObserveLifecycleEventAsync(TimedInvokeAsync(_reconnectStoppedEvent, nameof(ReconnectStopped), ex), nameof(ReconnectStopped));
         }
 
         /// <summary>Lifecycle events are not awaited by the connection loop; log their failures instead of losing them.</summary>
@@ -234,6 +248,7 @@ namespace Mezon.Net.Client
 
         public override async Task ConnectAsync()
         {
+            _forceRefreshBeforeReconnect = false;
             await _connection.ConnectAsync().ConfigureAwait(false);
             await _connection.WaitAsync().ConfigureAwait(false);
         }

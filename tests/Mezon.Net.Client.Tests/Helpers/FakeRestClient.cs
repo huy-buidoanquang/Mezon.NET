@@ -10,6 +10,7 @@ internal sealed class FakeRestClient : IRestClient
     private int _callCount;
 
     public Func<string, string, byte[]?> Responder { get; set; } = (_, _) => null;
+    public Func<string, string, CancellationToken, Task<HttpResponse>>? AsyncResponder { get; set; }
     public int ResponseDelayMs { get; set; }
     public int CallCount => Volatile.Read(ref _callCount);
     public Dictionary<string, string> Headers { get; } = new();
@@ -21,20 +22,25 @@ internal sealed class FakeRestClient : IRestClient
     }
 
     public Task<HttpResponse> SendAsync(string method, string endpoint, CancellationToken cancelToken, bool headerOnly = false, IEnumerable<KeyValuePair<string, IEnumerable<string>>>? requestHeaders = null)
-        => RespondAsync(method, endpoint);
+        => RespondAsync(method, endpoint, cancelToken);
 
     public Task<HttpResponse> SendAsync(string method, string endpoint, string json, CancellationToken cancelToken, bool headerOnly = false, IEnumerable<KeyValuePair<string, IEnumerable<string>>>? requestHeaders = null)
-        => RespondAsync(method, endpoint);
+        => RespondAsync(method, endpoint, cancelToken);
 
     public Task<HttpResponse> SendAsync(string method, string endpoint, IReadOnlyDictionary<string, object> multipartParams, CancellationToken cancelToken, bool headerOnly = false, IEnumerable<KeyValuePair<string, IEnumerable<string>>>? requestHeaders = null)
-        => RespondAsync(method, endpoint);
+        => RespondAsync(method, endpoint, cancelToken);
 
-    private async Task<HttpResponse> RespondAsync(string method, string endpoint)
+    private async Task<HttpResponse> RespondAsync(string method, string endpoint, CancellationToken cancelToken)
     {
         Interlocked.Increment(ref _callCount);
         if (ResponseDelayMs > 0)
         {
-            await Task.Delay(ResponseDelayMs);
+            await Task.Delay(ResponseDelayMs, cancelToken);
+        }
+
+        if (AsyncResponder != null)
+        {
+            return await AsyncResponder(method, endpoint, cancelToken);
         }
 
         var body = Responder(method, endpoint);
