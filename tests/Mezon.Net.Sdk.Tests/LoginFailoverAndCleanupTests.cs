@@ -30,13 +30,13 @@ namespace Mezon.Net.Sdk.Tests
             {
                 if (endpoint == AppAuthenticateEndpoint)
                 {
-                    return Task.FromResult(Ok(CreateSession("sid-1", "sock3.mezon.ai:443").ToByteArray()));
+                    return Task.FromResult(Ok(CreateSession(string.Empty, "sock3.mezon.ai:443").ToByteArray()));
                 }
 
                 if (method == "GET" && endpoint == "/v2/healthy/endpoint?current_endpoint_id=3")
                 {
                     return Task.FromResult(Ok(Encoding.UTF8.GetBytes(
-                        "{\"api_url\":\"https://api.mezon.ai\",\"ws_url\":\"sock.mezon.ai:443\",\"tcp_url\":\"sock.mezon.ai:443\",\"session_id\":\"sid-healthy\"}")));
+                        "{\"api_url\":\"https://api.mezon.ai\",\"ws_url\":\"sock.mezon.ai:443\",\"tcp_url\":\"sock.mezon.ai:443\",\"session_id\":\"AAASN-gateway-sid\"}")));
                 }
 
                 return Task.FromResult(NotFound());
@@ -68,7 +68,8 @@ namespace Mezon.Net.Sdk.Tests
             Assert.Equal(ConnectionState.Connected, client.ConnectionState);
             Assert.Equal(1, Volatile.Read(ref readyCount));
             Assert.Equal(new[] { "sock3.mezon.ai", "sock.mezon.ai" }, transport.ConnectHosts.ToArray());
-            Assert.Equal("sid-healthy", await client.GetSessionIdAsync());
+            Assert.Equal(new string?[] { client.AuthToken, client.AuthToken }, transport.ConnectTokens.ToArray());
+            Assert.Equal(string.Empty, await client.GetSessionIdAsync());
         }
 
         [Fact]
@@ -209,7 +210,8 @@ namespace Mezon.Net.Sdk.Tests
             await listClansEntered.Task.WaitAsync(TimeSpan.FromSeconds(2));
             cts.Cancel();
 
-            await Assert.ThrowsAnyAsync<OperationCanceledException>(() => loginTask.WaitAsync(TimeSpan.FromSeconds(2)));
+            var cancelledEx = await Assert.ThrowsAnyAsync<OperationCanceledException>(() => loginTask.WaitAsync(TimeSpan.FromSeconds(2)));
+            Assert.Equal(cts.Token, cancelledEx.CancellationToken);
             Assert.Equal(ConnectionState.Disconnected, client.ConnectionState);
             Assert.Equal(0, Volatile.Read(ref readyCount));
 
@@ -320,6 +322,7 @@ namespace Mezon.Net.Sdk.Tests
             public Func<string, CancellationToken, Task>? ConnectHandler { get; set; }
             public Func<string, CancellationToken, Task>? ApiDelayHandler { get; set; }
             public ConcurrentQueue<string> ConnectHosts { get; } = new();
+            public ConcurrentQueue<string?> ConnectTokens { get; } = new();
 
             public Func<MezonMessageType, int, int, ReadOnlyMemory<byte>, ValueTask>? MessageReceived { get; set; }
             public Func<Task>? Opened { get; set; }
@@ -335,6 +338,7 @@ namespace Mezon.Net.Sdk.Tests
             public async Task ConnectAsync(string host, int? port = 443, string? token = null, bool? useSsl = false, bool? createStatus = false)
             {
                 ConnectHosts.Enqueue(host);
+                ConnectTokens.Enqueue(token);
                 if (ConnectHandler != null)
                 {
                     await ConnectHandler(host, _cancelToken);

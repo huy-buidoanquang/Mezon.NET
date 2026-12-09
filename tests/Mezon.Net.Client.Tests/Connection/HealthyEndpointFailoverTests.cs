@@ -114,7 +114,7 @@ public sealed class HealthyEndpointFailoverTests
         Assert.Equal("https://api2.mezon.ai", after.ApiUrl);
         Assert.Equal("sock.mezon.ai:443", after.WsUrl);
         Assert.Equal("sock.mezon.ai:443", after.TcpUrl);
-        Assert.Equal("sid-healthy", after.SessionId);
+        Assert.Equal("sid-initial", after.SessionId);
         Assert.Equal(before.AuthToken, after.AuthToken);
         Assert.Equal(before.RefreshToken, after.RefreshToken);
         Assert.Equal(before.ExpiresAt, after.ExpiresAt);
@@ -175,7 +175,7 @@ public sealed class HealthyEndpointFailoverTests
         var rest = new FakeRestClient
         {
             Responder = (_, endpoint) => endpoint == "/v2/healthy/endpoint?current_endpoint_id=3"
-                ? Encoding.UTF8.GetBytes("{\"api_url\":\"https://api-alt.mezon.ai\",\"ws_url\":\"sock.mezon.ai:443\",\"tcp_url\":\"sock.mezon.ai:443\"}")
+                ? Encoding.UTF8.GetBytes("{\"api_url\":\"https://api-alt.mezon.ai\",\"ws_url\":\"sock.mezon.ai:443\",\"tcp_url\":\"sock.mezon.ai:443\",\"session_id\":\"sid-rotated\"}")
                 : null,
         };
 
@@ -191,7 +191,7 @@ public sealed class HealthyEndpointFailoverTests
         Assert.Equal("https://api-alt.mezon.ai", updated.ApiUrl);
         Assert.Equal("sock.mezon.ai:443", updated.TcpUrl);
         Assert.Equal("sock.mezon.ai:443", updated.WsUrl);
-        Assert.Equal("sid-custom", updated.SessionId);
+        Assert.Equal("sid-rotated", updated.SessionId);
         Assert.Equal("sid-custom", updated.AuthToken);
         Assert.False(updated.IsExpired());
         Assert.False(updated.IsExpiredSoon(30));
@@ -394,7 +394,7 @@ public sealed class HealthyEndpointFailoverTests
                 {
                     return TestJwt.CreateSession(
                         TimeSpan.FromHours(1),
-                        "sid-1",
+                        sessionId: string.Empty,
                         tcpUrl: "sock3.mezon.ai:443",
                         wsUrl: "sock3.mezon.ai:443",
                         apiUrl: "https://api.mezon.ai").ToByteArray();
@@ -403,7 +403,7 @@ public sealed class HealthyEndpointFailoverTests
                 if (endpoint == "/v2/healthy/endpoint?current_endpoint_id=3")
                 {
                     return Encoding.UTF8.GetBytes(
-                        "{\"api_url\":\"https://api.mezon.ai\",\"ws_url\":\"sock.mezon.ai:443\",\"tcp_url\":\"sock.mezon.ai:443\",\"session_id\":\"sid-2\"}");
+                        "{\"api_url\":\"https://api.mezon.ai\",\"ws_url\":\"sock.mezon.ai:443\",\"tcp_url\":\"sock.mezon.ai:443\",\"session_id\":\"AAASN-gateway-session-id\"}");
                 }
 
                 return null;
@@ -427,11 +427,13 @@ public sealed class HealthyEndpointFailoverTests
         client.SetReconnectDelayForTests(50);
 
         Assert.True(await client.LoginAsBotInternalAsync(42, "secret", autoRefreshSession: true));
+        var botJwt = client.CurrentSession.AuthToken;
         await client.ConnectAsync();
 
         Assert.Equal(ConnectionState.Connected, client.ConnectionState);
         Assert.Equal(new[] { "sock3.mezon.ai", "sock.mezon.ai" }, transport.ConnectHosts.ToArray());
-        Assert.Equal(new string?[] { "sid-1", "sid-2" }, transport.ConnectTokens.ToArray());
+        Assert.Equal(new string?[] { botJwt, botJwt }, transport.ConnectTokens.ToArray());
+        Assert.Equal(string.Empty, client.CurrentSession.SessionId);
         Assert.Equal("sock.mezon.ai:443", client.CurrentSession.TcpUrl);
         Assert.Contains(rest.Requests, r => r.Endpoint == "/v2/healthy/endpoint?current_endpoint_id=3");
     }
@@ -526,7 +528,7 @@ public sealed class HealthyEndpointFailoverTests
 
         Assert.Equal(ConnectionState.Connected, client.ConnectionState);
         Assert.Equal(new[] { "sock3.mezon.ai", "sock.mezon.ai" }, transport.ConnectHosts.Take(2).ToArray());
-        Assert.Equal(new string?[] { "sid-1", "sid-healthy" }, transport.ConnectTokens.Take(2).ToArray());
+        Assert.Equal(new string?[] { "sid-1", "sid-1" }, transport.ConnectTokens.Take(2).ToArray());
     }
 
     [Fact]
@@ -658,7 +660,8 @@ public sealed class HealthyEndpointFailoverTests
         await connectEntered.Task.WaitAsync(TimeSpan.FromSeconds(2));
         cts.Cancel();
 
-        await Assert.ThrowsAnyAsync<OperationCanceledException>(() => connectTask.WaitAsync(TimeSpan.FromSeconds(2)));
+        var cancelledEx = await Assert.ThrowsAnyAsync<OperationCanceledException>(() => connectTask.WaitAsync(TimeSpan.FromSeconds(2)));
+        Assert.Equal(cts.Token, cancelledEx.CancellationToken);
         Assert.Equal(ConnectionState.Disconnected, client.ConnectionState);
         Assert.False(reconnectStopped);
 
@@ -865,5 +868,140 @@ public sealed class HealthyEndpointFailoverTests
         cancelledCts.Cancel();
         await Assert.ThrowsAnyAsync<OperationCanceledException>(() => client.ConnectAsync(cancelledCts.Token));
         Assert.Equal(ConnectionState.Disconnected, client.ConnectionState);
+    }
+
+    [Fact]
+    public async Task TryResolveHealthyEndpoint_bot_session_ignores_gateway_session_id_even_when_endpoint_unchanged()
+    {
+        var rest = new FakeRestClient
+        {
+            Responder = (_, endpoint) =>
+            {
+                if (endpoint == AppAuthenticateEndpoint)
+                {
+                    return TestJwt.CreateSession(
+                        TimeSpan.FromHours(1),
+                        sessionId: string.Empty,
+                        tcpUrl: "sock3.mezon.ai:443",
+                        wsUrl: "sock3.mezon.ai:443",
+                        apiUrl: "https://api.mezon.ai").ToByteArray();
+                }
+
+                if (endpoint == "/v2/healthy/endpoint?current_endpoint_id=3")
+                {
+                    return Encoding.UTF8.GetBytes(
+                        "{\"api_url\":\"https://api.mezon.ai\",\"ws_url\":\"sock3.mezon.ai:443\",\"tcp_url\":\"sock3.mezon.ai:443\",\"session_id\":\"AAASN-should-not-replace-bot-jwt\"}");
+                }
+
+                return null;
+            },
+        };
+
+        var sessions = new SessionManager<MezonApiClientOptions>(
+            new MezonSocketClientOptions { RestClientProvider = _ => rest },
+            new LogManager(LogLevel.Error));
+        await sessions.LoginAsync(42, "secret");
+        var refreshedRaised = false;
+        sessions.SessionRefreshed += _ =>
+        {
+            refreshedRaised = true;
+            return Task.CompletedTask;
+        };
+
+        var resolution = await sessions.TryResolveHealthyEndpointAsync("sock3.mezon.ai");
+
+        Assert.True(resolution.CalledGateway);
+        Assert.False(resolution.EndpointChanged);
+        Assert.False(refreshedRaised);
+        Assert.Equal(string.Empty, sessions.CurrentSession().SessionId);
+    }
+
+    [Fact]
+    public async Task TryResolveHealthyEndpoint_user_session_with_session_id_adopts_rotated_session_id()
+    {
+        var rest = new FakeRestClient
+        {
+            Responder = (_, endpoint) => endpoint == "/v2/healthy/endpoint?current_endpoint_id=3"
+                ? Encoding.UTF8.GetBytes(
+                    "{\"api_url\":\"https://api.mezon.ai\",\"ws_url\":\"sock.mezon.ai:443\",\"tcp_url\":\"sock.mezon.ai:443\",\"session_id\":\"AAASN-rotated-user-sid\"}")
+                : null,
+        };
+
+        var sessions = new SessionManager<MezonApiClientOptions>(
+            new MezonSocketClientOptions { RestClientProvider = _ => rest },
+            new LogManager(LogLevel.Error));
+        var userSession = new Session(TestJwt.CreateSession(
+            TimeSpan.FromHours(1),
+            sessionId: "AAASN-initial-user-sid",
+            tcpUrl: "sock3.mezon.ai:443",
+            wsUrl: "sock3.mezon.ai:443",
+            apiUrl: "https://api.mezon.ai"));
+        await sessions.LoginAsync(userSession);
+
+        var resolution = await sessions.TryResolveHealthyEndpointAsync("sock3.mezon.ai");
+
+        Assert.True(resolution.CalledGateway);
+        Assert.True(resolution.EndpointChanged);
+        Assert.Equal("AAASN-rotated-user-sid", sessions.CurrentSession().SessionId);
+        Assert.Equal("sock.mezon.ai:443", sessions.CurrentSession().TcpUrl);
+    }
+
+    [Fact]
+    public void IsWithinCooldown_does_not_overflow_on_long_uptime_linux_timestamps()
+    {
+        const long linuxFrequency = 1_000_000_000L;
+        const long over106DaysTicks = 10_000_000_000_000_000L;
+
+        Assert.False(SessionManager<MezonApiClientOptions>.IsWithinCooldown(over106DaysTicks, linuxFrequency, 15_000));
+        Assert.True(SessionManager<MezonApiClientOptions>.IsWithinCooldown(10_000_000_000L, linuxFrequency, 15_000));
+        Assert.False(SessionManager<MezonApiClientOptions>.IsWithinCooldown(15_000_000_000L, linuxFrequency, 15_000));
+        Assert.False(SessionManager<MezonApiClientOptions>.IsWithinCooldown(-1, linuxFrequency, 15_000));
+        Assert.False(SessionManager<MezonApiClientOptions>.IsWithinCooldown(1_000, linuxFrequency, 0));
+    }
+
+    [Fact]
+    public async Task TryResolveHealthyEndpoint_caller_cancellation_does_not_burn_cooldown()
+    {
+        var entered = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        var callCount = 0;
+        var rest = new FakeRestClient
+        {
+            AsyncResponder = async (_, endpoint, ct) =>
+            {
+                if (endpoint == AppAuthenticateEndpoint)
+                {
+                    var body = TestJwt.CreateSession(TimeSpan.FromHours(1), string.Empty, "sock3.mezon.ai:443", "sock3.mezon.ai:443").ToByteArray();
+                    return new HttpResponse(HttpStatusCode.OK, new Dictionary<string, string>(), new MemoryStream(body));
+                }
+
+                if (Interlocked.Increment(ref callCount) == 1)
+                {
+                    entered.TrySetResult();
+                    await Task.Delay(Timeout.Infinite, ct);
+                }
+
+                var json = Encoding.UTF8.GetBytes("{\"ws_url\":\"sock.mezon.ai:443\",\"tcp_url\":\"sock.mezon.ai:443\"}");
+                return new HttpResponse(HttpStatusCode.OK, new Dictionary<string, string>(), new MemoryStream(json));
+            },
+        };
+
+        var sessions = new SessionManager<MezonApiClientOptions>(
+            new MezonSocketClientOptions { RestClientProvider = _ => rest },
+            new LogManager(LogLevel.Error))
+        {
+            HealthyEndpointMinIntervalMs = 60_000,
+        };
+        await sessions.LoginAsync(42, "secret");
+
+        using var cts = new CancellationTokenSource();
+        var first = sessions.TryResolveHealthyEndpointAsync("sock3.mezon.ai", cts.Token);
+        await entered.Task.WaitAsync(TimeSpan.FromSeconds(2));
+        cts.Cancel();
+        await Assert.ThrowsAnyAsync<OperationCanceledException>(() => first.WaitAsync(TimeSpan.FromSeconds(2)));
+
+        var second = await sessions.TryResolveHealthyEndpointAsync("sock3.mezon.ai");
+        Assert.True(second.CalledGateway);
+        Assert.True(second.EndpointChanged);
+        Assert.Equal("sock.mezon.ai:443", sessions.CurrentSession().TcpUrl);
     }
 }

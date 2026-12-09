@@ -4,7 +4,7 @@
 
 ### Added
 
-- Automatic socket endpoint failover via gateway `GET /v2/healthy/endpoint?current_endpoint_id=<id>` (mapping `sock.mezon.ai` → `1`, `sock2.mezon.ai` → `2`, `sock3.mezon.ai` → `3`, other/dev → `0`), triggered on non-auth transport connect/reconnect failures (`TimeoutException`, `SocketException`, `WebSocketException`, `HttpRequestException`, `IOException`, heartbeat timeout) for both initial `ConnectAsync()` / `LoginAsync()` and mid-session auto-reconnects.
+- Automatic socket endpoint failover via gateway `GET /v2/healthy/endpoint?current_endpoint_id=<id>` (mapping `sock.mezon.ai` → `1`, `sock2.mezon.ai` → `2`, `sock3.mezon.ai` → `3`, other/dev → `0`), triggered on non-auth transport connect/reconnect failures (`TimeoutException`, `SocketException`, `WebSocketException`, `HttpRequestException`, `IOException`, heartbeat timeout) for both initial `ConnectAsync()` / `LoginAsync()` and mid-session auto-reconnects while keeping bot JWT handshake auth intact.
 - Minimum 15 s cooldown between `/v2/healthy/endpoint` calls and automatic `401`/`403` fallback to forced session refresh (`EnsureFreshAsync(force: true)`) without interrupting reconnect.
 - `Mezon.Net.Client.MezonClient.ConnectAsync(CancellationToken)` overload to cancel an initial connect attempt cleanly.
 

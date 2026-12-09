@@ -268,7 +268,13 @@ namespace Mezon.Net.Client
         private static async Task WaitWithCancellationAsync(Task readyTask, CancellationToken cancellationToken)
         {
             var cancelTcs = new TaskCompletionSource<bool>(TaskCreationOptions.RunContinuationsAsynchronously);
-            using (cancellationToken.Register(static state => ((TaskCompletionSource<bool>)state!).TrySetCanceled(), cancelTcs))
+            using (cancellationToken.Register(
+                static state =>
+                {
+                    var (tcs, token) = ((TaskCompletionSource<bool>, CancellationToken))state!;
+                    tcs.TrySetCanceled(token);
+                },
+                (cancelTcs, cancellationToken)))
             {
                 var completed = await Task.WhenAny(readyTask, cancelTcs.Task).ConfigureAwait(false);
                 if (!ReferenceEquals(completed, readyTask))

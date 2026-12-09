@@ -66,9 +66,13 @@ namespace Mezon.Net.Client
             RestClient = _restClientProvider(gatewayBasePath);
             _basePath = gatewayBasePath;
             RestClient.SetHeader("Accept", "*/*");
-            if (LoginState == LoginState.LoggedIn && TokenType != TokenType.Webhook && !string.IsNullOrEmpty(AuthToken))
+            if (LoginState == LoginState.LoggedIn)
             {
-                RestClient.SetHeader("Authorization", GetPrefixedToken(TokenType, AuthToken));
+                RestClient.SetCancelToken(_loginCancelToken.Token);
+                if (TokenType != TokenType.Webhook && !string.IsNullOrEmpty(AuthToken))
+                {
+                    RestClient.SetHeader("Authorization", GetPrefixedToken(TokenType, AuthToken));
+                }
             }
         }
 

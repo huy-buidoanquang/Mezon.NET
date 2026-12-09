@@ -32,7 +32,7 @@ namespace Mezon.Net.Sdk
 
         private readonly SemaphoreSlim _initializeGate = new SemaphoreSlim(1, 1);
         private readonly CancellationTokenSource _lifetimeCts = new CancellationTokenSource();
-        private TaskCompletionSource<bool>? _firstConnectTcs;
+        private volatile TaskCompletionSource<bool>? _firstConnectTcs;
         private CancellationToken _connectCancellationToken;
         private bool _readyInvoked;
         private int _disposed;
@@ -149,8 +149,8 @@ namespace Mezon.Net.Sdk
             }
             catch
             {
-                firstConnectTcs.TrySetCanceled();
-                _firstConnectTcs = null;
+                Interlocked.CompareExchange(ref _firstConnectTcs, null, firstConnectTcs);
+                firstConnectTcs.TrySetCanceled(cancellationToken);
                 _readyInvoked = false;
                 try
                 {
@@ -178,7 +178,13 @@ namespace Mezon.Net.Sdk
             }
 
             var cancelWait = new TaskCompletionSource<bool>(TaskCreationOptions.RunContinuationsAsynchronously);
-            using (cancellationToken.Register(static state => ((TaskCompletionSource<bool>)state!).TrySetCanceled(), cancelWait))
+            using (cancellationToken.Register(
+                static state =>
+                {
+                    var (tcs, token) = ((TaskCompletionSource<bool>, CancellationToken))state!;
+                    tcs.TrySetCanceled(token);
+                },
+                (cancelWait, cancellationToken)))
             {
                 var completed = await Task.WhenAny(connectTask, cancelWait.Task).ConfigureAwait(false);
                 if (!ReferenceEquals(completed, connectTask))
@@ -215,12 +221,20 @@ namespace Mezon.Net.Sdk
                 _initializeGate.Release();
             }
 
-            if (firstConnect != null && !firstConnect.TrySetResult(true) && firstConnect.Task.Status != TaskStatus.RanToCompletion)
+            if (firstConnect != null)
             {
-                return;
+                if (cancellationToken.IsCancellationRequested || !ReferenceEquals(_firstConnectTcs, firstConnect))
+                {
+                    return;
+                }
+
+                if (!firstConnect.TrySetResult(true) && firstConnect.Task.Status != TaskStatus.RanToCompletion)
+                {
+                    return;
+                }
             }
 
-            if (!_readyInvoked)
+            if (!_readyInvoked && !cancellationToken.IsCancellationRequested && (firstConnect == null || ReferenceEquals(_firstConnectTcs, firstConnect)))
             {
                 _readyInvoked = true;
                 if (_readyEvent.HasSubscribers)

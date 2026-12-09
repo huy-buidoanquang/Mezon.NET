@@ -317,12 +317,15 @@ namespace Mezon.Net.Client
 
         public async Task ConnectAsync(CancellationToken cancellationToken)
         {
-            _forceRefreshBeforeReconnect = false;
-
             for (var attempt = 0; attempt < 2; attempt++)
             {
                 cancellationToken.ThrowIfCancellationRequested();
                 await _connection.ConnectAsync().ConfigureAwait(false);
+                if (attempt == 0)
+                {
+                    _forceRefreshBeforeReconnect = false;
+                }
+
                 try
                 {
                     await _connection.WaitAsync(cancellationToken).ConfigureAwait(false);

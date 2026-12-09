@@ -285,18 +285,11 @@ namespace Mezon.Net.Client
             }
 
             var nowTicks = Stopwatch.GetTimestamp() | 1L;
-
             var minIntervalMs = HealthyEndpointMinIntervalMs;
-            if (minIntervalMs > 0)
+            if (!TryReserveHealthyEndpointSlot(nowTicks, minIntervalMs, out var previousTicks))
             {
-                var lastTicks = Volatile.Read(ref _lastHealthyEndpointTicks);
-                if (lastTicks != 0 && (nowTicks - lastTicks) * 1000 / Stopwatch.Frequency < minIntervalMs)
-                {
-                    return default;
-                }
+                return default;
             }
-
-            Volatile.Write(ref _lastHealthyEndpointTicks, nowTicks);
 
             var targetEndpoint = !string.IsNullOrWhiteSpace(failedHostOrEndpoint)
                 ? failedHostOrEndpoint
@@ -330,6 +323,7 @@ namespace Mezon.Net.Client
                 }
                 catch (OperationCanceledException) when (cancellationToken.IsCancellationRequested)
                 {
+                    Interlocked.CompareExchange(ref _lastHealthyEndpointTicks, previousTicks, nowTicks);
                     throw;
                 }
                 catch (Exception refreshEx)
@@ -341,6 +335,7 @@ namespace Mezon.Net.Client
             }
             catch (OperationCanceledException) when (cancellationToken.IsCancellationRequested)
             {
+                Interlocked.CompareExchange(ref _lastHealthyEndpointTicks, previousTicks, nowTicks);
                 throw;
             }
             catch (Exception ex)
@@ -354,7 +349,10 @@ namespace Mezon.Net.Client
                 return new HealthyEndpointResolution(endpointChanged: false, renewed: false, calledGateway: true);
             }
 
-            var updated = ApplyHealthyEndpoint(before, payload);
+            var adoptSessionId = _appCredentials == null && !string.IsNullOrWhiteSpace(before.SessionId)
+                ? payload.SessionId
+                : null;
+            var updated = ApplyHealthyEndpoint(before, payload, adoptSessionId);
             var socketChanged = HasSocketEndpointChanged(before, updated);
             var sessionChanged = socketChanged
                 || !string.Equals(before.ApiUrl, updated.ApiUrl, StringComparison.OrdinalIgnoreCase)
@@ -365,29 +363,65 @@ namespace Mezon.Net.Client
                 return new HealthyEndpointResolution(endpointChanged: false, renewed: false, calledGateway: true);
             }
 
-            await _sessionLock.WaitAsync(cancellationToken).ConfigureAwait(false);
             try
             {
-                if (!ReferenceEquals(_session, before))
+                await _sessionLock.WaitAsync(cancellationToken).ConfigureAwait(false);
+                try
                 {
-                    return new HealthyEndpointResolution(HasSocketEndpointChanged(before, _session), renewed: false, calledGateway: true);
-                }
+                    if (!ReferenceEquals(_session, before))
+                    {
+                        return new HealthyEndpointResolution(HasSocketEndpointChanged(before, _session), renewed: false, calledGateway: true);
+                    }
 
-                _session = updated;
+                    _session = updated;
+                }
+                finally
+                {
+                    _sessionLock.Release();
+                }
             }
-            finally
+            catch (ObjectDisposedException) when (_isDisposed != 0)
             {
-                _sessionLock.Release();
+                return default;
             }
 
             await RaiseSessionRefreshedAsync(updated).ConfigureAwait(false);
             return new HealthyEndpointResolution(socketChanged, renewed: false, calledGateway: true);
         }
 
-        private static ISession ApplyHealthyEndpoint(ISession current, HealthyEndpointPayload payload)
+        private bool TryReserveHealthyEndpointSlot(long nowTicks, int minIntervalMs, out long previousTicks)
+        {
+            while (true)
+            {
+                var lastTicks = Volatile.Read(ref _lastHealthyEndpointTicks);
+                if (minIntervalMs > 0 && lastTicks != 0 && IsWithinCooldown(nowTicks - lastTicks, Stopwatch.Frequency, minIntervalMs))
+                {
+                    previousTicks = lastTicks;
+                    return false;
+                }
+
+                if (Interlocked.CompareExchange(ref _lastHealthyEndpointTicks, nowTicks, lastTicks) == lastTicks)
+                {
+                    previousTicks = lastTicks;
+                    return true;
+                }
+            }
+        }
+
+        internal static bool IsWithinCooldown(long elapsedTicks, long frequency, int minIntervalMs)
+        {
+            if (minIntervalMs <= 0 || frequency <= 0 || elapsedTicks < 0)
+            {
+                return false;
+            }
+
+            return (double)elapsedTicks * 1000.0 / frequency < minIntervalMs;
+        }
+
+        private static ISession ApplyHealthyEndpoint(ISession current, HealthyEndpointPayload payload, string? sessionId)
             => current is Session concreteSession
-                ? concreteSession.WithEndpoints(payload.ApiUrl, payload.WsUrl, payload.TcpUrl, payload.SessionId)
-                : new EndpointOverriddenSession(current, payload.ApiUrl, payload.WsUrl, payload.TcpUrl, payload.SessionId);
+                ? concreteSession.WithEndpoints(payload.ApiUrl, payload.WsUrl, payload.TcpUrl, sessionId)
+                : new EndpointOverriddenSession(current, payload.ApiUrl, payload.WsUrl, payload.TcpUrl, sessionId);
 
         private static bool HasSocketEndpointChanged(ISession before, ISession after)
             => !string.Equals(before.TcpUrl, after.TcpUrl, StringComparison.OrdinalIgnoreCase)
