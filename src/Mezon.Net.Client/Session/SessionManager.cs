@@ -20,6 +20,7 @@ namespace Mezon.Net.Client
     internal sealed class SessionManager<TOptions> : ISessionManager<TOptions>, IAsyncDisposable where TOptions : MezonOptions
     {
         private readonly SemaphoreSlim _sessionLock = new SemaphoreSlim(1, 1);
+        private readonly CancellationTokenSource _disposeCts = new CancellationTokenSource();
         private readonly IMezonApiClient _apiClient;
         private readonly MezonApiClientOptions _options;
         private readonly Logger _logger;
@@ -131,7 +132,7 @@ namespace Mezon.Net.Client
             }
         }
 
-        private Task<MezonSession> AuthenticateAppAsync(AppCredentials credentials)
+        private Task<MezonSession> AuthenticateAppAsync(AppCredentials credentials, CancellationToken cancellationToken = default)
             => _apiClient.AuthenticateAppAsync(
                 basicAuthUsername: _options.ServerKey,
                 basicAuthPassword: string.Empty,
@@ -139,7 +140,8 @@ namespace Mezon.Net.Client
                 {
                     AppId = credentials.ClientId.ToString(),
                     Token = credentials.ClientSecret
-                }));
+                }),
+                options: cancellationToken.CanBeCanceled ? new RequestOptions { CancelToken = cancellationToken } : null);
 
         public async Task LoginAsync(ISession session, bool autoRefreshSession = true)
         {
@@ -237,8 +239,9 @@ namespace Mezon.Net.Client
         /// soon. Returns false, without throwing, when no refresh route is available (no socket and no app
         /// credentials).
         /// </summary>
-        internal async Task<bool> EnsureFreshAsync(bool force)
+        internal async Task<bool> EnsureFreshAsync(bool force, CancellationToken cancellationToken = default)
         {
+            cancellationToken.ThrowIfCancellationRequested();
             var currentSession = _session;
             if (!force && !(_autoRefreshSession && currentSession.IsExpiredSoon(RefreshTimeBufferInSeconds)))
             {
@@ -250,7 +253,27 @@ namespace Mezon.Net.Client
                 return false;
             }
 
-            return await TryRefreshSessionAsync().ConfigureAwait(false);
+            return await WaitWithCancellationAsync(TryRefreshSessionAsync(), cancellationToken).ConfigureAwait(false);
+        }
+
+        private static async Task<bool> WaitWithCancellationAsync(Task<bool> task, CancellationToken cancellationToken)
+        {
+            if (!cancellationToken.CanBeCanceled || task.IsCompleted)
+            {
+                return await task.ConfigureAwait(false);
+            }
+
+            var cancelTcs = new TaskCompletionSource<bool>(TaskCreationOptions.RunContinuationsAsynchronously);
+            using (cancellationToken.Register(static state => ((TaskCompletionSource<bool>)state!).TrySetCanceled(), cancelTcs))
+            {
+                var completed = await Task.WhenAny(task, cancelTcs.Task).ConfigureAwait(false);
+                if (!ReferenceEquals(completed, task))
+                {
+                    _ = task.ContinueWith(static t => _ = t.Exception, TaskContinuationOptions.OnlyOnFaulted | TaskContinuationOptions.ExecuteSynchronously);
+                }
+
+                return await completed.ConfigureAwait(false);
+            }
         }
 
         /// <summary>Applies a session the server pushed (RefreshSessionEvent); ignores empty or expired sessions.</summary>
@@ -347,7 +370,7 @@ namespace Mezon.Net.Client
             {
                 try
                 {
-                    renewed = await AuthenticateAppAsync(credentials).ConfigureAwait(false);
+                    renewed = await AuthenticateAppAsync(credentials, _disposeCts.Token).ConfigureAwait(false);
                 }
                 catch (Exception ex)
                 {
@@ -431,6 +454,15 @@ namespace Mezon.Net.Client
                 return;
             }
 
+            try
+            {
+                _disposeCts.Cancel();
+            }
+            catch (ObjectDisposedException)
+            {
+            }
+
+            _disposeCts.Dispose();
             _sessionLock.Dispose();
             _session = Session.NullSession();
             _appCredentials = null;

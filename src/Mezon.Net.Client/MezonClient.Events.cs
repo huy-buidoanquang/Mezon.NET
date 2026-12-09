@@ -34,5 +34,12 @@ namespace Mezon.Net.Client
         }
         private readonly AsyncEvent<Func<Exception, Task>> _reconnectingEvent = new AsyncEvent<Func<Exception, Task>>();
 
+        public event Func<Exception, Task> ReconnectStopped
+        {
+            add { _reconnectStoppedEvent.Add(value); }
+            remove { _reconnectStoppedEvent.Remove(value); }
+        }
+        private readonly AsyncEvent<Func<Exception, Task>> _reconnectStoppedEvent = new AsyncEvent<Func<Exception, Task>>();
+
     }
 }

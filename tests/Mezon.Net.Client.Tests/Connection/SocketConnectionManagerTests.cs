@@ -218,6 +218,93 @@ public sealed class SocketConnectionManagerTests
     }
 
     [Fact]
+    public async Task Repeated_unauthorized_closes_do_not_raise_Reconnecting_on_final_stop_and_raise_ReconnectStopped()
+    {
+        TestHost host = null!;
+        host = CreateHost(onConnecting: _ =>
+        {
+            DropSoon(host, error: new NetworkTransportUnauthorizationException());
+            return Task.CompletedTask;
+        });
+        host.Manager.ReconnectBaseDelayMs = 20;
+        host.Manager.MaxReconnectDelayMs = 20;
+        await host.Manager.ConnectAsync();
+
+        await host.Manager.LifecycleTask.WaitAsync(TimeSpan.FromSeconds(5));
+        var stoppedError = await host.ReconnectStoppedArgs.Task.WaitAsync(TimeSpan.FromSeconds(2));
+
+        Assert.True(SocketConnectionManager.IsUnauthorized(stoppedError));
+        Assert.Equal(SocketConnectionManager.MaxConsecutiveAuthFailures - 1, host.ReconnectingCount);
+        Assert.Equal(ConnectionState.Disconnected, host.Manager.State);
+    }
+
+    [Fact]
+    public async Task CriticalError_raises_ReconnectStopped()
+    {
+        var host = CreateHost(onConnecting: () => Task.CompletedTask);
+        host.Manager.ReconnectBaseDelayMs = 50;
+        host.Manager.MaxReconnectDelayMs = 50;
+        await host.Manager.ConnectAsync();
+        await host.Manager.WaitAsync();
+
+        host.RaiseTransportDisconnected(new SocketClosedException(4006));
+
+        var stoppedError = await host.ReconnectStoppedArgs.Task.WaitAsync(TimeSpan.FromSeconds(3));
+        Assert.IsType<SocketClosedException>(stoppedError.InnerException);
+        Assert.False(host.ReconnectingArgs.Task.IsCompleted);
+        await host.Manager.DisconnectAsync();
+    }
+
+    [Fact]
+    public async Task DisconnectAsync_does_not_raise_ReconnectStopped()
+    {
+        var host = CreateHost(onConnecting: () => Task.CompletedTask);
+        await host.Manager.ConnectAsync();
+        await host.Manager.WaitAsync();
+
+        await host.Manager.DisconnectAsync();
+
+        Assert.False(host.ReconnectStoppedArgs.Task.IsCompleted);
+    }
+
+    [Fact]
+    public async Task Transient_beforeReconnect_failure_skips_connect_and_resets_auth_failure_count()
+    {
+        var connectCount = 0;
+        var beforeCalls = 0;
+        TestHost host = null!;
+        host = new TestHost(
+            _ =>
+            {
+                if (Interlocked.Increment(ref connectCount) == 1)
+                {
+                    DropSoon(host, error: new NetworkTransportUnauthorizationException());
+                }
+
+                return Task.CompletedTask;
+            },
+            connectionTimeoutMs: 5000,
+            beforeReconnect: (_, _) =>
+            {
+                if (Interlocked.Increment(ref beforeCalls) <= 4)
+                {
+                    return Task.FromException(new TimeoutException("gateway timeout"));
+                }
+
+                return Task.CompletedTask;
+            });
+        host.Manager.ReconnectBaseDelayMs = 20;
+        host.Manager.MaxReconnectDelayMs = 20;
+        await host.Manager.ConnectAsync();
+
+        await WaitUntilAsync(() => Volatile.Read(ref connectCount) == 2 && host.Manager.State == ConnectionState.Connected, TimeSpan.FromSeconds(5));
+
+        Assert.Equal(5, Volatile.Read(ref beforeCalls));
+        Assert.False(host.ReconnectStoppedArgs.Task.IsCompleted);
+        await host.Manager.DisconnectAsync().WaitAsync(TimeSpan.FromSeconds(2));
+    }
+
+    [Fact]
     public async Task Connect_timeout_cancels_the_connect_token()
     {
         var tokenCancelled = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
@@ -331,14 +418,18 @@ public sealed class SocketConnectionManagerTests
             new(TaskCreationOptions.RunContinuationsAsynchronously);
         public TaskCompletionSource<Exception> ReconnectingArgs { get; } =
             new(TaskCreationOptions.RunContinuationsAsynchronously);
+        public TaskCompletionSource<Exception> ReconnectStoppedArgs { get; } =
+            new(TaskCreationOptions.RunContinuationsAsynchronously);
 
         public int ConnectingCount { get; private set; }
         public int DisconnectingCount { get; private set; }
+        public int ReconnectingCount { get; private set; }
 
         public TestHost(
             Func<CancellationToken, Task> onConnecting,
             int connectionTimeoutMs,
-            Func<Exception, Task>? onDisconnecting = null)
+            Func<Exception, Task>? onDisconnecting = null,
+            Func<Exception?, CancellationToken, Task>? beforeReconnect = null)
         {
             var logger = new LogManager(LogLevel.Error).CreateLogger("scm-test");
             Manager = new SocketConnectionManager(
@@ -355,7 +446,8 @@ public sealed class SocketConnectionManagerTests
                     DisconnectingCount++;
                     return onDisconnecting?.Invoke(ex) ?? Task.CompletedTask;
                 },
-                register => _transportDisconnect = register);
+                register => _transportDisconnect = register,
+                beforeReconnect);
 
             Manager.Disconnected += ex =>
             {
@@ -364,7 +456,13 @@ public sealed class SocketConnectionManagerTests
             };
             Manager.Reconnecting += ex =>
             {
+                ReconnectingCount++;
                 ReconnectingArgs.TrySetResult(ex);
+                return Task.CompletedTask;
+            };
+            Manager.ReconnectStopped += ex =>
+            {
+                ReconnectStoppedArgs.TrySetResult(ex);
                 return Task.CompletedTask;
             };
         }

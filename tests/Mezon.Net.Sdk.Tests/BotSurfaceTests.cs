@@ -23,6 +23,7 @@ public sealed class BotSurfaceTests
     [InlineData(nameof(MezonClient.Connected))]
     [InlineData(nameof(MezonClient.Disconnected))]
     [InlineData(nameof(MezonClient.Reconnecting))]
+    [InlineData(nameof(MezonClient.ReconnectStopped))]
     [InlineData(nameof(MezonClient.OwnershipTransferred))]
     [InlineData(nameof(MezonClient.QuickMenuReceivedData))]
     [InlineData(nameof(MezonClient.SfuBreakoutRoomReceived))]
@@ -89,5 +90,22 @@ public sealed class BotSurfaceTests
         bot.FriendStateUpdated -= friendHandler;
 
         await Assert.ThrowsAsync<Mezon.Net.Core.MezonAuthenticationException>(() => bot.ListFriendsAsync(0, 10, null, true));
+    }
+
+    [Fact]
+    public async Task Bot_client_forwards_ReconnectStopped_event()
+    {
+        await using var bot = new MezonClient(new MezonClientOptions(1, "tok"));
+        var received = new TaskCompletionSource<Exception>(TaskCreationOptions.RunContinuationsAsynchronously);
+        Func<Exception, Task> handler = ex => { received.TrySetResult(ex); return Task.CompletedTask; };
+        bot.ReconnectStopped += handler;
+
+        var expected = new InvalidOperationException("stopped");
+        var method = typeof(Mezon.Net.Client.MezonClient).GetMethod("SocketReconnectStoppedHandlerAsync", BindingFlags.Instance | BindingFlags.NonPublic)!;
+        await (Task)method.Invoke(bot.Engine, new object[] { expected })!;
+
+        var actual = await received.Task.WaitAsync(TimeSpan.FromSeconds(2));
+        Assert.Same(expected, actual);
+        bot.ReconnectStopped -= handler;
     }
 }

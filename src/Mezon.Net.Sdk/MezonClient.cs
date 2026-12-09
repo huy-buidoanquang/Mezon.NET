@@ -116,6 +116,12 @@ namespace Mezon.Net.Sdk
             remove => _engine.Reconnecting -= value;
         }
 
+        public event Func<Exception, Task> ReconnectStopped
+        {
+            add => _engine.ReconnectStopped += value;
+            remove => _engine.ReconnectStopped -= value;
+        }
+
         public async Task<bool> LoginAsync(CancellationToken cancellationToken = default)
         {
             if (Options.BotId == 0 || string.IsNullOrWhiteSpace(Options.Token))
