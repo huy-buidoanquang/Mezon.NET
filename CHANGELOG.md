@@ -1,5 +1,19 @@
 # Changelog
 
+## 2.4.0
+
+### Added
+
+- `MezonApiClientOptions.RestrictedHttpMinIntervalMs` (default `1100` ms, `DefaultRestrictedHttpMinIntervalMs`), `MezonApiClientOptions.MaxRateLimitRetries` (default `3`, `DefaultMaxRateLimitRetries`), and per-request `RequestOptions.MaxRateLimitRetries` override.
+- `RateLimitBuckets.HttpRestrictedPerSecond` (`"http/restricted-per-second"`) and `RateLimitBuckets.HttpRetryAfter` (`"http/retry-after"`) for `RatelimitCallback` / `DefaultRatelimitCallback` notifications.
+
+### Fixed
+
+- `RequestQueue` now serializes and proactively paces restricted `/mezon.api.Mezon/*` HTTP calls (`>= 1100` ms after completion, tracked with overflow-safe `Stopwatch` arithmetic) and synchronizes with cold-path socket API activity from `MezonSocketClient` (excluding always-hot-path `SendChannelMessage`, `GenerateMeetToken`, `GetStreamPlayback`, and `GenerateCDNSignature`) without throttling socket-to-socket traffic or unrestricted user sessions (MEZON-1757).
+- Automatic `HTTP 429 Too Many Requests` retry (up to 3 retries by default) honoring `Retry-After` (delta-seconds or HTTP-date, floored at the minimum interval) and falling back to exponential backoff with jitter (`0..150` ms), holding the FIFO gate for restricted requests, extending wait when a cold-path socket call fires during backoff, enforcing per-attempt `ApiSendTimeout`, skipping retries on `400`/`401`/`403`/`5xx` and non-seekable multipart streams, and defaulting `GetHealthyEndpointAsync` `MaxRateLimitRetries` to `0` so reconnect failover is not delayed.
+- Restricted session detection in `Session.IsRestrictedSessionToken` (matching `mezon-api` JWT `vrs` claims `(appname && shadow) || appname == "external"`) plus automatic activation on `LoginAsBotInternalAsync`, cleared on logout.
+- Bumped `net10.0` `System.Text.Json` (`MezonTextJsonVersion` in `Directory.Build.props`) from `10.0.1` to `10.0.16` to resolve `NU1903` for `GHSA-jhxf-6qff-p2jg` (`CVE-2026-128145`) and `GHSA-mr7c-36pq-2g89` (`CVE-2026-136570`).
+
 ## 2.3.0
 
 ### Added

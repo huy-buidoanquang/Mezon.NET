@@ -57,6 +57,11 @@ namespace Mezon.Net.Client
             _serializer = serializer ?? Json.Serializer;
             MezonOptions = configuration;
             RequestQueue = new RequestQueue();
+            RequestQueue.SetDefaultRatelimitCallback(configuration.DefaultRatelimitCallback);
+            if (configuration is MezonApiClientOptions apiOptions)
+            {
+                RequestQueue.ConfigureHttpRateLimit(apiOptions.RestrictedHttpMinIntervalMs, apiOptions.MaxRateLimitRetries);
+            }
             ConfigureGatewayBasePath(configuration.GatewayBasePath);
         }
 
@@ -218,6 +223,7 @@ namespace Mezon.Net.Client
             await DisconnectInternalAsync(null).ConfigureAwait(false);
             await RequestQueue.ClearAsync().ConfigureAwait(false);
 
+            RequestQueue.SetRestrictedHttpSession(false);
             await RequestQueue.SetCancelTokenAsync(CancellationToken.None).ConfigureAwait(false);
             RestClient.SetCancelToken(CancellationToken.None);
 
@@ -435,6 +441,7 @@ namespace Mezon.Net.Client
             Check.NotNullOrEmpty(bearerToken, nameof(bearerToken));
             options = RequestOptions.CreateOrClone(options);
             options.IgnoreState = true;
+            options.MaxRateLimitRetries ??= 0;
             options.RequestHeaders["Authorization"] = new[] { $"Bearer {bearerToken.Trim()}" };
             options.RequestHeaders["Accept"] = new[] { "application/json" };
 

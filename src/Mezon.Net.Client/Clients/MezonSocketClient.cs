@@ -14,6 +14,7 @@ using Mezon.Net.Core.Abstractions;
 using Mezon.Net.Internal.Api;
 using Mezon.Net.Internal.Realtime;
 using Mezon.Net.Logging;
+using Mezon.Net.Queue;
 using Mezon.Net.Transport;
 using static Mezon.Net.Core.Abstractions.IMezonNetworkTransporter;
 using MezonSession = Mezon.Net.Internal.Api.Session;
@@ -528,9 +529,18 @@ namespace Mezon.Net.Client
                 LogTrace($"[SOCKET-SEND] api={envelope.ApiRequestEvent.ApiName} cid={cid} bytes={payload.Length} timeout={timeout}ms");
             }
 
+            var apiName = envelope.ApiRequestEvent?.ApiName;
+            var trackBackendActivity = !string.IsNullOrEmpty(apiName) && !RequestQueue.IsAlwaysHotPathApi(apiName!);
+            var sent = false;
             try
             {
                 await SendSocketInternalAsync(MezonMessageType.Api, cid, payload, options).ConfigureAwait(false);
+                sent = true;
+                if (trackBackendActivity)
+                {
+                    RequestQueue.RecordBackendSocketApiActivity();
+                }
+
                 pendingRequest.StartTimeout(timeout);
                 var socketResponse = await pendingRequest.Task.ConfigureAwait(false);
 
@@ -546,6 +556,13 @@ namespace Mezon.Net.Client
                 pendingRequest.Abort(new OperationCanceledException("Socket API send failed before a response was received."));
                 NetworkTransporter.RemoveApiChunkBuffer(cid);
                 throw;
+            }
+            finally
+            {
+                if (sent && trackBackendActivity)
+                {
+                    RequestQueue.RecordBackendSocketApiActivity();
+                }
             }
         }
 

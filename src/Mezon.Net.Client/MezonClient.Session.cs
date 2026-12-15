@@ -17,7 +17,7 @@ namespace Mezon.Net.Client
                     return false;
                 }
 
-                await LoginInternalAsync(TokenType, session.AuthToken).ConfigureAwait(false);
+                await LoginInternalAsync(TokenType, session.AuthToken, isRestrictedSession: true).ConfigureAwait(false);
                 return true;
             }
             catch (MezonException)

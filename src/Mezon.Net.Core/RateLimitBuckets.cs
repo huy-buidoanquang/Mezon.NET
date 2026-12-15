@@ -19,5 +19,9 @@ namespace Mezon.Net.Core
         ///     Connect-phase per-second socket transport bucket.
         /// </summary>
         public const string TransportConnect = "transport/connect";
+
+        public const string HttpRestrictedPerSecond = "http/restricted-per-second";
+
+        public const string HttpRetryAfter = "http/retry-after";
     }
 }

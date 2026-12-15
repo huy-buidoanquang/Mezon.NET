@@ -36,5 +36,13 @@ namespace Mezon.Net.Client
         ///     Gets or sets the provider for creating network transporters. Defaults to <see cref="DefaultNetworkTransportProvider.Instance"/>.
         /// </summary>
         public MezonNetworkTransportProvider NetworkTransportProvider { get; set; } = DefaultNetworkTransportProvider.Instance;
+
+        public const int DefaultRestrictedHttpMinIntervalMs = 1100;
+
+        public const int DefaultMaxRateLimitRetries = 3;
+
+        public int RestrictedHttpMinIntervalMs { get; set; } = DefaultRestrictedHttpMinIntervalMs;
+
+        public int MaxRateLimitRetries { get; set; } = DefaultMaxRateLimitRetries;
     }
 }

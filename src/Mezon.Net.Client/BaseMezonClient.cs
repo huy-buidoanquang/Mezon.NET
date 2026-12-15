@@ -79,6 +79,10 @@ namespace Mezon.Net.Client
                     }
 
                     restApiClient.UpdateAuthToken(session.AuthToken);
+                    if (Session.IsRestrictedSessionToken(session.AuthToken))
+                    {
+                        restApiClient.RequestQueue.SetRestrictedHttpSession(true);
+                    }
                     return Task.CompletedTask;
                 };
             }
@@ -98,7 +102,8 @@ namespace Mezon.Net.Client
                     return false;
                 }
 
-                await LoginInternalAsync(TokenType, _sessionManager.CurrentSession().AuthToken).ConfigureAwait(false);
+                var authToken = _sessionManager.CurrentSession().AuthToken;
+                await LoginInternalAsync(TokenType, authToken, Session.IsRestrictedSessionToken(authToken)).ConfigureAwait(false);
                 return true;
             }
             catch (MezonException)
@@ -123,7 +128,7 @@ namespace Mezon.Net.Client
                 : LoginAsync(session);
         }
 
-        internal virtual async Task LoginInternalAsync(TokenType tokenType, string token)
+        internal virtual async Task LoginInternalAsync(TokenType tokenType, string token, bool isRestrictedSession = false)
         {
             if (_isFirstLogin)
             {
@@ -143,6 +148,10 @@ namespace Mezon.Net.Client
             {
                 ApiClient.ConfigureApiBasePath(_sessionManager.CurrentSession().ApiUrl ?? string.Empty);
                 await ApiClient.LoginAsync(tokenType, token).ConfigureAwait(false);
+                if (ApiClient is MezonApiClient restApiClient)
+                {
+                    restApiClient.RequestQueue.SetRestrictedHttpSession(isRestrictedSession);
+                }
                 LoginState = LoginState.LoggedIn;
             }
             catch

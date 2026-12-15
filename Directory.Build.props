@@ -30,7 +30,7 @@
     <MezonImmutableVersion>10.0.1</MezonImmutableVersion>
     <MezonPipelinesVersion>10.0.7</MezonPipelinesVersion>
     <MezonChannelsVersion>10.0.7</MezonChannelsVersion>
-    <MezonTextJsonVersion>10.0.1</MezonTextJsonVersion>
+    <MezonTextJsonVersion>10.0.16</MezonTextJsonVersion>
     <MezonBclAsyncInterfacesVersion>10.0.1</MezonBclAsyncInterfacesVersion>
     <MezonSqliteVersion>10.0.1</MezonSqliteVersion>
     <MezonExtensionsVersion>10.0.0</MezonExtensionsVersion>
