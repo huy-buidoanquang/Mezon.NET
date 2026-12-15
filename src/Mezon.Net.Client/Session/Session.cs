@@ -3,6 +3,7 @@ using System.IdentityModel.Tokens.Jwt;
 using System.Linq;
 using Mezon.Net.Abstractions;
 using Mezon.Net.Core;
+using Newtonsoft.Json.Linq;
 using MezonSession = Mezon.Net.Internal.Api.Session;
 
 namespace Mezon.Net.Client
@@ -153,6 +154,39 @@ namespace Mezon.Net.Client
         public static Session NullSession()
         {
             return new Session();
+        }
+
+        internal static bool IsRestrictedSessionToken(string? authToken)
+        {
+            if (string.IsNullOrWhiteSpace(authToken))
+            {
+                return false;
+            }
+
+            try
+            {
+                var handler = new JwtSecurityTokenHandler();
+                if (!handler.CanReadToken(authToken))
+                {
+                    return false;
+                }
+
+                var jwt = handler.ReadJwtToken(authToken);
+                var payload = JObject.Parse(jwt.Payload.SerializeToJson());
+                if (payload["vrs"] is not JObject vars)
+                {
+                    return false;
+                }
+
+                var hasAppName = vars.TryGetValue("appname", StringComparison.Ordinal, out var appNameToken);
+                var appName = appNameToken?.Type == JTokenType.Null ? string.Empty : appNameToken?.ToString();
+                var hasShadow = vars.ContainsKey("shadow");
+                return (hasAppName && hasShadow) || string.Equals(appName, "external", StringComparison.Ordinal);
+            }
+            catch
+            {
+                return false;
+            }
         }
     }
 

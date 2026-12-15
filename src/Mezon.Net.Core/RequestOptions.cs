@@ -78,6 +78,8 @@ namespace Mezon.Net.Core
         /// </remarks>
         public bool BypassRateLimiter { get; set; }
 
+        public int? MaxRateLimitRetries { get; set; }
+
         internal bool IgnoreState { get; set; }
 
         /// <summary>
