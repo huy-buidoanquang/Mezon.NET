@@ -144,6 +144,36 @@ public sealed class HttpRateLimitAndRetryTests
         Assert.True(Session.IsRestrictedSessionToken(CreateJwtWithVars("{\"appname\":\"external\"}")));
     }
 
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public async Task Waits_at_most_three_gaps_for_a_quiet_socket(bool firstTryIsRefused)
+    {
+        using var queue = new RequestQueue();
+        var clock = new FakeClock();
+        clock.Attach(queue);
+        queue.DelayAsyncForTests = async (delayMs, _) =>
+        {
+            await Task.Yield();
+            clock.RecordedDelays.Add(delayMs);
+            clock.Advance(delayMs - 100);
+            queue.RecordBackendSocketApiActivity();
+            clock.Advance(100);
+        };
+        queue.SetRestrictedHttpSession(true);
+        queue.RecordBackendSocketApiActivity();
+        var rest = new FakeRestClient();
+        rest.AsyncResponder = (_, _, _) => Task.FromResult(new HttpResponse(
+            firstTryIsRefused && rest.CallCount == 1 ? (HttpStatusCode)429 : HttpStatusCode.OK,
+            new Dictionary<string, string>(),
+            new MemoryStream()));
+
+        using var stream = await queue.SendAsync(new ApiRequest(rest, "POST", "/mezon.api.Mezon/SendChannelMessage", new RequestOptions())).WaitAsync(TimeSpan.FromSeconds(10));
+
+        Assert.Equal(firstTryIsRefused ? 2 : 1, rest.CallCount);
+        Assert.InRange(clock.RecordedDelays.Sum(), 3300, firstTryIsRefused ? 9900 : 4400);
+    }
+
     [Fact]
     public async Task Retries_429_with_RetryAfter_and_backoff_and_invokes_callback()
     {

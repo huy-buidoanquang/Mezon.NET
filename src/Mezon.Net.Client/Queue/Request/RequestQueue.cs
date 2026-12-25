@@ -22,6 +22,7 @@ namespace Mezon.Net.Queue
     {
         private const string MezonApiPrefix = "/mezon.api.Mezon/";
         internal const int DefaultRetryJitterMs = 150;
+        private const int MaxSocketGapWaits = 3;
 
         private static readonly HashSet<string> AlwaysHotPathApis = new HashSet<string>(StringComparer.OrdinalIgnoreCase)
         {
@@ -350,10 +351,12 @@ namespace Mezon.Net.Queue
             CancellationToken cancellationToken,
             bool socketOnly)
         {
+            var startedTicks = GetTimestampTicks();
             while (true)
             {
                 cancellationToken.ThrowIfCancellationRequested();
-                var socketTicks = Volatile.Read(ref _lastSocketBackendTicks);
+                var keepWaiting = ElapsedMilliseconds(startedTicks, GetTimestampTicks()) < (double)MaxSocketGapWaits * minIntervalMs;
+                var socketTicks = keepWaiting ? Volatile.Read(ref _lastSocketBackendTicks) : 0;
                 var anchor = socketOnly
                     ? socketTicks
                     : MaxTicks(Volatile.Read(ref _lastHttpCompletedTicks), socketTicks);
