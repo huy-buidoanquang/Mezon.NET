@@ -533,7 +533,7 @@ namespace Mezon.Net.Sdk
             var detail = await _engine.GetChannelDetailAsync(channelId).ConfigureAwait(false);
 
             // DM and group channels have no clan; clan 0 is never in ListClanDescs, so fetching it would throw.
-            var clan = detail.ClanId == 0
+            var clan = detail.ClanId <= 0
                 ? (Clans.TryGet(0, out var dmClan) ? dmClan : new Clan(this, new global::Mezon.Net.Internal.Api.ClanDesc()))
                 : await GetClanAsync(detail.ClanId, cancellationToken).ConfigureAwait(false);
             return new Channel(this, detail.Proto, clan);
@@ -549,7 +549,7 @@ namespace Mezon.Net.Sdk
 
             if (clan is null)
             {
-                var clanId = desc.ClanId;
+                var clanId = Math.Max(0, desc.ClanId);
                 if (!Clans.TryGet(clanId, out clan))
                 {
                     clan = new Clan(this, new global::Mezon.Net.Internal.Api.ClanDesc { ClanId = clanId });

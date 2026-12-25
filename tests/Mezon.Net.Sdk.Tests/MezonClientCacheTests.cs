@@ -218,6 +218,24 @@ namespace Mezon.Net.Sdk.Tests
         }
 
         [Fact]
+        public async Task UserChannelAdded_for_a_direct_message_makes_no_clan_from_a_negative_id()
+        {
+            var client = new MezonClient(new MezonClientOptions { BotId = 1, Token = "token" });
+            var added = new UserChannelAdded
+            {
+                ClanId = -77,
+                ChannelDesc = new global::Mezon.Net.Internal.Api.ChannelDescription { ClanId = -77, ChannelId = 55, Type = 3, ChannelPrivate = 1 },
+            };
+
+            await InvokeCacheHandlerAsync(client, "OnUserChannelAddedInternalAsync", (UserChannelAddedEventData)CreateUserChannelAddedResponse(added));
+
+            Assert.True(client.Channels.TryGet(55, out var channel));
+            Assert.Equal(0, channel!.ClanId);
+            Assert.Equal(0, channel.Clan.Id);
+            Assert.False(client.Clans.TryGet(-77, out _));
+        }
+
+        [Fact]
         public async Task ClanJoined_stubs_clan_and_returns_without_awaiting_socket()
         {
             var client = new MezonClient(new MezonClientOptions { BotId = 1, Token = "token" });

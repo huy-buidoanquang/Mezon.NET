@@ -168,6 +168,22 @@ namespace Mezon.Net.Sdk.Tests
             }
         }
 
+        [Theory]
+        [InlineData(0)]
+        [InlineData(-116596575531342743)]
+        public async Task A_direct_message_channel_has_no_clan_whatever_the_server_calls_it(long clanId)
+        {
+            await using var bot = await Bot.StartAsync();
+            bot.Detail = new Internal.Api.ChannelDescription { ClanId = clanId, ChannelId = 21, Type = (int)ChannelType.Dm, ChannelPrivate = 1 };
+
+            var channel = await bot.Client.GetChannelAsync(21);
+            await channel.SendTextAsync("hi");
+
+            Assert.Equal(0, channel.ClanId);
+            Assert.Equal(0, channel.Clan.Id);
+            Assert.Equal(0, Assert.Single(bot.Sent).Send!.ClanId);
+        }
+
         [Fact]
         public async Task An_ephemeral_message_is_split_and_its_quote_is_shortened()
         {
@@ -266,6 +282,7 @@ namespace Mezon.Net.Sdk.Tests
             public Entities.Channel Channel { get; private set; } = null!;
             public int AnswerDelayMs { get; set; }
             public int RefuseAt { get; set; } = -1;
+            public Internal.Api.ChannelDescription Detail { get; set; } = new();
             public IReadOnlyList<Sent> Sent => _sent.ToArray();
             public IReadOnlyList<string> Log => _log.ToArray();
 
@@ -321,6 +338,11 @@ namespace Mezon.Net.Sdk.Tests
                 var sent = new Sent { Via = "socket", FrameLength = padded + (padded / 4 < 127 ? 1 : 4) };
                 if (type == MezonMessageType.Api)
                 {
+                    if (envelope.ApiRequestEvent.ApiName == "ListChannelDetail")
+                    {
+                        return MessageReceived!(type, cid, 0, Detail.ToByteArray());
+                    }
+
                     if (envelope.ApiRequestEvent.ApiName != "UpdateChannelMessage")
                     {
                         return MessageReceived!(type, cid, 0, ReadOnlyMemory<byte>.Empty);
