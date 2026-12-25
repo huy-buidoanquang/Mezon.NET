@@ -168,6 +168,52 @@ namespace Mezon.Net.Sdk.Tests
             }
         }
 
+        [Fact]
+        public async Task Every_connect_joins_the_direct_messages_after_listing_them()
+        {
+            await using var bot = await Bot.StartAsync();
+            Assert.Equal(new[] { "ListChannelDescs", "join clan 0" }, bot.Login.Take(2));
+
+            bot.Login.Clear();
+            await bot.Closed!(new InvalidOperationException("connection lost"));
+            for (var i = 0; i < 500 && bot.Login.Count < 2; i++)
+            {
+                await Task.Delay(20);
+            }
+
+            Assert.Equal(new[] { "ListChannelDescs", "join clan 0" }, bot.Login.Take(2));
+        }
+
+        [Fact]
+        public async Task A_direct_message_joins_its_channel_when_the_server_asks_and_goes_out_once()
+        {
+            await using var bot = await Bot.StartAsync();
+            bot.ChannelsToJoin.TryAdd(21, 0);
+            var person = new Entities.User(bot.Client, PersonId, dmChannelId: 21);
+
+            var ack = await person.SendDMTextAsync(Vietnamese(4000));
+            await person.SendDMTextAsync("after");
+
+            Assert.Equal(2, ack.Parts.Count);
+            Assert.Equal(3, bot.Sent.Count);
+            var join = Assert.Single(bot.Joins);
+            Assert.Equal((21L, 0L, (int)ChannelType.Dm, false), (join.ChannelId, join.ClanId, join.ChannelType, join.IsPublic));
+        }
+
+        [Fact]
+        public async Task A_refusal_after_joining_is_passed_on()
+        {
+            await using var bot = await Bot.StartAsync();
+            bot.ChannelsToJoin.TryAdd(21, 0);
+            bot.JoinHelps = false;
+
+            var failure = await Assert.ThrowsAsync<MezonApiException>(() => new Entities.User(bot.Client, PersonId, dmChannelId: 21).SendDMTextAsync("hi"));
+
+            Assert.Contains("Must join channel", failure.Message);
+            Assert.Single(bot.Joins);
+            Assert.Empty(bot.Sent);
+        }
+
         [Theory]
         [InlineData(0)]
         [InlineData(-116596575531342743)]
@@ -282,6 +328,10 @@ namespace Mezon.Net.Sdk.Tests
             public Entities.Channel Channel { get; private set; } = null!;
             public int AnswerDelayMs { get; set; }
             public int RefuseAt { get; set; } = -1;
+            public ConcurrentDictionary<long, byte> ChannelsToJoin { get; } = new();
+            public ConcurrentQueue<ChannelJoin> Joins { get; } = new();
+            public ConcurrentQueue<string> Login { get; } = new();
+            public bool JoinHelps { get; set; } = true;
             public Internal.Api.ChannelDescription Detail { get; set; } = new();
             public IReadOnlyList<Sent> Sent => _sent.ToArray();
             public IReadOnlyList<string> Log => _log.ToArray();
@@ -338,6 +388,7 @@ namespace Mezon.Net.Sdk.Tests
                 var sent = new Sent { Via = "socket", FrameLength = padded + (padded / 4 < 127 ? 1 : 4) };
                 if (type == MezonMessageType.Api)
                 {
+                    Login.Enqueue(envelope.ApiRequestEvent.ApiName);
                     if (envelope.ApiRequestEvent.ApiName == "ListChannelDetail")
                     {
                         return MessageReceived!(type, cid, 0, Detail.ToByteArray());
@@ -353,7 +404,29 @@ namespace Mezon.Net.Sdk.Tests
                     return default;
                 }
 
+                if (envelope.ClanJoin is { } clanJoin)
+                {
+                    Login.Enqueue(data.Span[^1] == 0 ? "a frame the server cuts short" : $"join clan {clanJoin.ClanId}");
+                    return MessageReceived!(type, cid, 0, new Envelope { Cid = cid, ClanJoin = clanJoin }.ToByteArray());
+                }
+
+                if (envelope.ChannelJoin is { } join)
+                {
+                    Joins.Enqueue(join);
+                    if (JoinHelps)
+                    {
+                        ChannelsToJoin.TryRemove(join.ChannelId, out _);
+                    }
+
+                    return MessageReceived!(type, cid, 0, new Envelope { Cid = cid, Channel = new Internal.Realtime.Channel { Id = join.ChannelId } }.ToByteArray());
+                }
+
                 sent.Send = envelope.ChannelMessageSend ?? envelope.EphemeralMessageSend?.Message;
+                if (sent.Send != null && ChannelsToJoin.ContainsKey(sent.Send.ChannelId))
+                {
+                    return MessageReceived!(type, cid, 0, new Envelope { Cid = cid, Error = new Error { Code = 403, Message = "Must join channel before sending messages" } }.ToByteArray());
+                }
+
                 if (sent.Send != null)
                 {
                     _ = AnswerAsync(sent, ack => MessageReceived!(type, cid, 0, (ack != null

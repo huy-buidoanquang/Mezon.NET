@@ -257,6 +257,15 @@ namespace Mezon.Net.Sdk
 
             try
             {
+                await _engine.JoinClanChatRtAsync(new ClanJoinParams(0, isLastField: true)).ConfigureAwait(false);
+            }
+            catch (Exception ex)
+            {
+                await _logger.WarningAsync("Joining the direct messages failed; the bot does not receive any until the next connect.", ex).ConfigureAwait(false);
+            }
+
+            try
+            {
                 await SeedClanCacheAsync(cancellationToken).ConfigureAwait(false);
             }
             catch (Exception ex)
