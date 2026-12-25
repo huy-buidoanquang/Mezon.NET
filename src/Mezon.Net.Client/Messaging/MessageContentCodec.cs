@@ -5,6 +5,7 @@ using System.IO;
 using System.Text;
 using System.Text.Encodings.Web;
 using System.Text.Json;
+using System.Text.Json.Nodes;
 
 namespace Mezon.Net.Client
 {
@@ -311,6 +312,17 @@ namespace Mezon.Net.Client
 
             var json = Encoding.UTF8.GetString(stream.GetBuffer(), 0, (int)stream.Length);
             return json;
+        }
+
+        internal static string Write(JsonNode node)
+        {
+            using var stream = new MemoryStream(256);
+            using (var writer = new Utf8JsonWriter(stream, WriterOptions))
+            {
+                node.WriteTo(writer);
+            }
+
+            return Encoding.UTF8.GetString(stream.GetBuffer(), 0, (int)stream.Length);
         }
 
         internal static string WriteTextPayload(string text)

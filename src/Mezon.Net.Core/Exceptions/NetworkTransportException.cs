@@ -41,7 +41,12 @@ namespace Mezon.Net.Core
         public int MaxFrameSize { get; }
 
         public NetworkTransportPayloadTooLargeException(int frameSize, int maxFrameSize)
-            : base($"Abridged frame size {frameSize} exceeds client send limit {maxFrameSize}.")
+            : this($"Abridged frame size {frameSize} exceeds client send limit {maxFrameSize}.", frameSize, maxFrameSize)
+        {
+        }
+
+        internal NetworkTransportPayloadTooLargeException(string message, int frameSize, int maxFrameSize)
+            : base(message)
         {
             FrameSize = frameSize;
             MaxFrameSize = maxFrameSize;

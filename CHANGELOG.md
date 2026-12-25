@@ -1,5 +1,28 @@
 # Changelog
 
+## 2.5.0
+
+### Added
+
+- Long texts are split with the rules of the Mezon apps and sent in order (`SendAsync`, `ReplyAsync`, `SendDMAsync`,
+  `SendEphemeralAsync`). `ChannelMessageAckResponse.Parts` lists every message; `MessagePartException` tells which parts
+  were sent when one fails. A text above 12,288 characters is refused.
+- A quote, an embed or an update that does not fit in one 4,096-byte frame goes over HTTP
+  (`SendChannelMessage`, `UpdateChannelMessage`) instead of throwing `NetworkTransportPayloadTooLargeException`.
+- `IRestClient.SendAsync` overload for a protobuf body. It has a default implementation that throws
+  `NotSupportedException`, so existing implementations keep compiling.
+
+### Changed
+
+- Message JSON is written as UTF-8. Every accented letter used to become a six-byte `\uXXXX` escape, so a Vietnamese text
+  reached the frame limit at about 1,800 characters. The meaning of the JSON is the same.
+- `User.SendDMAsync` keeps the order of messages to one person, as `Channel.SendAsync` does.
+
+### Fixed
+
+- An HTTP call no longer waits without an end while the bot keeps calling APIs over the socket: it goes out after three
+  gaps, and a 429 is still retried.
+
 ## 2.4.0
 
 ### Added

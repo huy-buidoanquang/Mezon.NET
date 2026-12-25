@@ -214,13 +214,19 @@ namespace Mezon.Net.Transport.Internal
             return false;
         }
 
+        public static int GetAbridgedFrameLength(int dataLength)
+        {
+            int payloadWithPadding = (dataLength + 3) & ~3;
+            return payloadWithPadding + (payloadWithPadding / 4 < 127 ? 1 : 4);
+        }
+
         public static bool TryQueueRealtimeFrame(ChannelWriter<ReadOnlyMemory<byte>> writer, ReadOnlyMemory<byte> data)
         {
             int padding = (4 - (data.Length % 4)) & 3;
             int payloadWithPadding = data.Length + padding;
             int lenDiv4 = payloadWithPadding / 4;
-            int headerSize = lenDiv4 < 127 ? 1 : 4;
-            int totalSize = headerSize + payloadWithPadding;
+            int totalSize = GetAbridgedFrameLength(data.Length);
+            int headerSize = totalSize - payloadWithPadding;
             if (totalSize > MaxAbridgedSendFrameLen)
             {
                 throw new NetworkTransportPayloadTooLargeException(totalSize, MaxAbridgedSendFrameLen);

@@ -1,9 +1,15 @@
+using System;
+using System.Collections.Generic;
+using System.Linq;
 using System.Threading.Tasks;
+using Google.Protobuf;
+using Google.Protobuf.WellKnownTypes;
 using Mezon.Net.Client.Models.Internal;
 using Mezon.Net.Core;
 using Mezon.Net.Internal.Api;
 using Mezon.Net.Internal.Realtime;
 using Mezon.Net.Models;
+using Mezon.Net.Transport.Internal;
 
 namespace Mezon.Net.Client.Messaging
 {
@@ -226,29 +232,125 @@ namespace Mezon.Net.Client.Messaging
         }
 
         internal static Task<ChannelMessageAckResponse> SendAsync(MezonClient client, in SendChannelMessageParams message, RequestOptions? options = null)
-            => client.SendChatMessageRtAsync(message, options);
+            => SendAsync(client, ToChannelMessageSend(message), options);
 
         internal static Task<ChannelMessageAckResponse> SendReplyAsync(MezonClient client, in ReplyMessageParams message, RequestOptions? options = null)
-            => client.SendChatMessageRtAsync(ToSendParams(message), options);
+            => SendAsync(client, ToChannelMessageSend(message), options);
+
+        private static Task<ChannelMessageAckResponse> SendAsync(MezonClient client, ChannelMessageSend message, RequestOptions? options)
+        {
+            var envelope = new Envelope { ChannelMessageSend = message };
+            return FitsInFrame(envelope)
+                ? SendEnvelopeAsync(client, envelope, options)
+                : SendPartsAsync(MessageSplitter.Split(message), async part =>
+                {
+                    var partEnvelope = new Envelope { ChannelMessageSend = part };
+                    return FitsInFrame(partEnvelope)
+                        ? await SendEnvelopeAsync(client, partEnvelope, options).ConfigureAwait(false)
+                        : new ChannelMessageAckResponse(await PostAsync(client, "SendChannelMessage", part, ChannelMessageAck.Parser, options).ConfigureAwait(false));
+                });
+        }
+
+        internal static Task<ChannelMessageAckResponse> SendEphemeralAsync(MezonClient client, in SendEphemeralMessageParams message, RequestOptions? options = null)
+        {
+            var envelope = ToEphemeralEnvelope(message);
+            if (FitsInFrame(envelope))
+            {
+                return SendEnvelopeAsync(client, envelope, options);
+            }
+
+            var body = envelope.EphemeralMessageSend.Message;
+            foreach (var reference in body.References)
+            {
+                reference.Content = MessageSplitter.ShortenQuote(reference.Content);
+            }
+
+            var frameLength = FrameLength(envelope);
+            if (frameLength <= MezonTransportFrameCodec.MaxAbridgedSendFrameLen)
+            {
+                return SendEnvelopeAsync(client, envelope, options);
+            }
+
+            var withoutText = envelope.Clone();
+            withoutText.EphemeralMessageSend.Message.Content = MessageSplitter.RemoveText(body.Content);
+            var room = MezonTransportFrameCodec.MaxAbridgedSendFrameLen - FrameLength(withoutText);
+            if (body.Id != 0 || room < MessageSplitter.MinPartBytes)
+            {
+                throw new NetworkTransportPayloadTooLargeException(frameLength, MezonTransportFrameCodec.MaxAbridgedSendFrameLen);
+            }
+
+            var parts = MessageSplitter.Split(body, Math.Min(MessageSplitter.MaxPartBytes, room))
+                .Select(part =>
+                {
+                    var partEnvelope = envelope.Clone();
+                    partEnvelope.EphemeralMessageSend.Message = part;
+                    return partEnvelope;
+                })
+                .ToArray();
+            var longest = parts.Max(FrameLength);
+            if (longest > MezonTransportFrameCodec.MaxAbridgedSendFrameLen)
+            {
+                throw new NetworkTransportPayloadTooLargeException(longest, MezonTransportFrameCodec.MaxAbridgedSendFrameLen);
+            }
+
+            return SendPartsAsync(parts, part => SendEnvelopeAsync(client, part, options));
+        }
+
+        private static int FrameLength(Envelope envelope)
+        {
+            envelope.Cid = ushort.MaxValue;
+            return MezonTransportFrameCodec.GetAbridgedFrameLength(envelope.CalculateSize());
+        }
+
+        private static bool FitsInFrame(Envelope envelope) => FrameLength(envelope) <= MezonTransportFrameCodec.MaxAbridgedSendFrameLen;
+
+        private static async Task<ChannelMessageAckResponse> SendEnvelopeAsync(MezonClient client, Envelope envelope, RequestOptions? options)
+            => ToChannelMessageAckResponse(await client.ApiClient.SendRtAwaitAckAsync(envelope, options).ConfigureAwait(false));
+
+        private static async Task<TResponse> PostAsync<TResponse>(MezonClient client, string apiName, IMessage body, MessageParser<TResponse> responseParser, RequestOptions? options) where TResponse : IMessage<TResponse>
+        {
+            await client.GetOrRefreshAuthTokenAsync().ConfigureAwait(false);
+            return await client.ApiClient.PostApiAsync(apiName, body, responseParser, options).ConfigureAwait(false);
+        }
+
+        private static async Task<ChannelMessageAckResponse> SendPartsAsync<TPart>(IReadOnlyList<TPart> parts, Func<TPart, Task<ChannelMessageAckResponse>> send)
+        {
+            var sent = new List<ChannelMessageAckResponse>(parts.Count);
+            foreach (var part in parts)
+            {
+                try
+                {
+                    sent.Add(await send(part).ConfigureAwait(false));
+                }
+                catch (Exception ex) when (sent.Count > 0 && ex is not OperationCanceledException)
+                {
+                    throw new MessagePartException(parts.Count, sent, ex);
+                }
+            }
+
+            return sent.Count > 1 ? new ChannelMessageAckResponse(sent[0].Proto, sent) : sent[0];
+        }
 
         /// <summary>
         /// Updates a message via socket API <c>UpdateChannelMessage</c> (same path as mezon-sdk bots).
         /// The realtime envelope <c>channel_message_update</c> may ack without UI clients receiving <c>ChatUpdate</c>.
         /// </summary>
         internal static Task UpdateAsync(MezonClient client, in UpdateMessageParams message, RequestOptions? options = null)
-            => client.UpdateChannelMessageAsync(new ChannelMessageUpdateParams(
-                message.ClanId,
-                message.ChannelId,
-                message.MessageId,
-                message.Content,
-                message.Mentions,
-                message.Attachments,
-                message.Mode,
-                message.IsPublic,
-                message.HideEdited,
-                message.TopicId,
-                message.IsUpdateMsgTopic,
-                message.CreateTimeSeconds), options);
+            => UpdateAsync(client, ToChannelMessageUpdate(message), options);
+
+        internal static Task UpdateAsync(MezonClient client, in ChannelMessageUpdateParams message, RequestOptions? options = null)
+            => UpdateAsync(client, ChannelMessageUpdateParamsMapper.ToProto(message), options);
+
+        private static Task UpdateAsync(MezonClient client, ChannelMessageUpdate message, RequestOptions? options)
+        {
+            if (FitsInFrame(MezonSocketClient.CreateApiEnvelope("UpdateChannelMessage", message)))
+            {
+                return client.ApiClient.UpdateChannelMessageAsync(message, options);
+            }
+
+            MessageSplitter.CheckTextLength(message.Content);
+            return PostAsync(client, "UpdateChannelMessage", message, Empty.Parser, options);
+        }
 
         internal static Task DeleteAsync(MezonClient client, in DeleteMessageParams message, RequestOptions? options = null)
             => client.RemoveChatMessageRtAsync(message, options);

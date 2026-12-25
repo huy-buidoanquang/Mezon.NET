@@ -175,6 +175,27 @@ public sealed class HttpRateLimitAndRetryTests
     }
 
     [Fact]
+    public async Task Sends_a_protobuf_body_with_its_content_type()
+    {
+        using var listener = new HttpListener();
+        var port = new Random().Next(20000, 60000);
+        listener.Prefixes.Add($"http://127.0.0.1:{port}/");
+        listener.Start();
+        using var client = new DefaultRestClient($"http://127.0.0.1:{port}");
+        var sending = client.SendAsync("POST", "/mezon.api.Mezon/SendChannelMessage", new byte[] { 1, 2, 0xff });
+
+        var request = await listener.GetContextAsync().WaitAsync(TimeSpan.FromSeconds(10));
+        using var body = new MemoryStream();
+        await request.Request.InputStream.CopyToAsync(body);
+        request.Response.Close();
+
+        Assert.Equal(HttpStatusCode.OK, (await sending).StatusCode);
+        Assert.Equal("/mezon.api.Mezon/SendChannelMessage", request.Request.Url!.AbsolutePath);
+        Assert.Equal("application/proto", request.Request.ContentType);
+        Assert.Equal(new byte[] { 1, 2, 0xff }, body.ToArray());
+    }
+
+    [Fact]
     public async Task Retries_429_with_RetryAfter_and_backoff_and_invokes_callback()
     {
         using var queue = new RequestQueue();

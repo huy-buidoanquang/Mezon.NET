@@ -20,7 +20,7 @@ namespace Mezon.Net.Queue
     /// </summary>
     internal sealed class RequestQueue : IDisposable, IAsyncDisposable
     {
-        private const string MezonApiPrefix = "/mezon.api.Mezon/";
+        internal const string MezonApiPrefix = "/mezon.api.Mezon/";
         internal const int DefaultRetryJitterMs = 150;
         private const int MaxSocketGapWaits = 3;
 
