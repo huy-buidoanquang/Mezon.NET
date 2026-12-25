@@ -3,7 +3,9 @@ using System.Buffers;
 using System.Collections.Generic;
 using System.IO;
 using System.Text;
+using System.Text.Encodings.Web;
 using System.Text.Json;
+using System.Text.Json.Nodes;
 
 namespace Mezon.Net.Client
 {
@@ -13,6 +15,11 @@ namespace Mezon.Net.Client
     /// </summary>
     internal static class MessageContentCodec
     {
+        internal static readonly JsonWriterOptions WriterOptions = new JsonWriterOptions
+        {
+            Encoder = JavaScriptEncoder.UnsafeRelaxedJsonEscaping,
+        };
+
         private static bool IsKnownRootProperty(string name) =>
             name is "t" or "e2ee" or "hg" or "ej" or "lk" or "mk" or "pre" or "bm" or "vk" or "lky"
                 or "embed" or "components" or "canvas" or "cvtt" or "callLog" or "tp" or "cid" or "fwd"
@@ -298,7 +305,7 @@ namespace Mezon.Net.Client
         internal static string Serialize(in MessageContentSnapshot snapshot)
         {
             using var stream = new MemoryStream(256);
-            using (var writer = new Utf8JsonWriter(stream))
+            using (var writer = new Utf8JsonWriter(stream, WriterOptions))
             {
                 WriteSnapshot(writer, snapshot);
             }
@@ -307,11 +314,22 @@ namespace Mezon.Net.Client
             return json;
         }
 
+        internal static string Write(JsonNode node)
+        {
+            using var stream = new MemoryStream(256);
+            using (var writer = new Utf8JsonWriter(stream, WriterOptions))
+            {
+                node.WriteTo(writer);
+            }
+
+            return Encoding.UTF8.GetString(stream.GetBuffer(), 0, (int)stream.Length);
+        }
+
         internal static string WriteTextPayload(string text)
         {
             var capacity = Encoding.UTF8.GetMaxByteCount(text.Length) + 16;
             using var stream = new MemoryStream(capacity);
-            using (var writer = new Utf8JsonWriter(stream))
+            using (var writer = new Utf8JsonWriter(stream, WriterOptions))
             {
                 writer.WriteStartObject();
                 writer.WriteString("t", text);
@@ -897,7 +915,7 @@ namespace Mezon.Net.Client
         internal static string SerializeComponentList(IReadOnlyList<MessageComponent> components)
         {
             using var stream = new MemoryStream(256);
-            using (var writer = new Utf8JsonWriter(stream))
+            using (var writer = new Utf8JsonWriter(stream, WriterOptions))
             {
                 writer.WriteStartArray();
                 foreach (var component in components)

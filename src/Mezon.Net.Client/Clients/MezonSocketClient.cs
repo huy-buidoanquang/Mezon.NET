@@ -491,13 +491,16 @@ namespace Mezon.Net.Client
 
         #region Core
         public Task<TResponse> SendApiAsync<TRequest, TResponse>(string apiName, TRequest request, MessageParser<TResponse> responseParser, RequestOptions? options = null) where TRequest : IMessage<TRequest> where TResponse : IMessage<TResponse>
+            => SendSocketApiInternalAsync(CreateApiEnvelope(apiName, request), responseParser, options);
+
+        internal static Envelope CreateApiEnvelope(string apiName, IMessage request)
         {
             if (!MezonApiMap.TryGetIndex(apiName, out var apiIndex))
             {
                 throw new ArgumentException($"Unknown socket API name '{apiName}'.", nameof(apiName));
             }
 
-            var envelope = new Envelope
+            return new Envelope
             {
                 ApiRequestEvent = new ApiRequestEvent
                 {
@@ -506,8 +509,6 @@ namespace Mezon.Net.Client
                     Body = request.ToByteString(),
                 }
             };
-
-            return SendSocketApiInternalAsync(envelope, responseParser, options);
         }
 
         public Task SendRtAsync(Envelope envelope, RequestOptions? options = null) => SendRtInternalAsync(envelope, options);

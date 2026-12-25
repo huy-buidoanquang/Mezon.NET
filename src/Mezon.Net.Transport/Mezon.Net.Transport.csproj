@@ -24,6 +24,7 @@
   </ItemGroup>
 
   <ItemGroup>
+    <InternalsVisibleTo Include="Mezon.Net.Client" />
     <InternalsVisibleTo Include="Mezon.Net.Transport.Tests" />
     <InternalsVisibleTo Include="Mezon.Net.Client.Benchmarks" />
   </ItemGroup>

@@ -134,7 +134,7 @@ namespace Mezon.Net.Sdk.Entities
             var body = new SendEphemeralMessageParams(new[] { receiverId }, parameters);
             return _client.SendQueue.EnqueueAsync(Id, async () =>
             {
-                return await _client.Engine.SendEphemeralMessageRtAsync(body, options).ConfigureAwait(false);
+                return await MessageSendHelper.SendEphemeralAsync(_client.Engine, body, options).ConfigureAwait(false);
             });
         }
 
@@ -162,7 +162,7 @@ namespace Mezon.Net.Sdk.Entities
                 id: messageId);
             var body = new SendEphemeralMessageParams(new[] { receiverId }, parameters);
             return _client.SendQueue.EnqueueAsync(Id, () =>
-                _client.Engine.SendEphemeralMessageRtAsync(body, options));
+                MessageSendHelper.SendEphemeralAsync(_client.Engine, body, options));
         }
 
         public Task<ChannelMessageAckResponse> UpdateEphemeralTextAsync(

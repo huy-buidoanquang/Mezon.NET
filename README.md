@@ -91,6 +91,22 @@ Realtime events are dispatched in order per channel (else per clan) on bounded l
 
 See [`src/Mezon.Net.Sdk.Example`](src/Mezon.Net.Sdk.Example) for a sample bot host (env/CLI config, commands, graceful shutdown).
 
+### Long messages
+
+One frame to the server holds at most 4,096 bytes, so about 2,900 Vietnamese characters or 4,000 plain letters.
+The Sdk takes care of longer messages:
+
+- `SendAsync`, `ReplyAsync` and `SendDMAsync` split a long text at a blank line, a line break or a space, never inside
+  a mention, hashtag, emoji or link. The parts are sent in order. The returned ack is the first part, which also holds
+  the embed and the buttons; `ack.Parts` lists all of them.
+- A reply to a long message, a big embed and a big update cannot be split. They go over HTTP, where the server accepts
+  one request a second from each bot. A custom `IRestClient` has to implement the `byte[]` overload of `SendAsync`.
+- `SendEphemeralAsync` splits the text and shortens the quoted message.
+- A text above 12,288 characters, or an ephemeral message that still does not fit, throws
+  `NetworkTransportPayloadTooLargeException` before anything is sent.
+
+When a part fails, the parts after it are not sent and `MessagePartException.SentParts` holds the ones that were.
+
 ### Stream channels
 
 Stream channels are served by mezon-streaming-server. `GetStreamPlaybackAsync(new GetStreamPlaybackParams(channelId, publish: true))`

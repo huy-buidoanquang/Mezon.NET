@@ -6,6 +6,7 @@ using System.IO;
 using System.Text;
 using System.Threading;
 using System.Threading.Tasks;
+using Google.Protobuf;
 using Mezon.Net.Abstractions;
 using Mezon.Net.Core;
 using Mezon.Net.Internal.Api;
@@ -288,6 +289,14 @@ namespace Mezon.Net.Client
 
             var request = new MultipartApiRequest(RestClient, method, endpoint, multipartArgs, options);
             return await SendInternalAsync(method, endpoint, request).ConfigureAwait(false);
+        }
+
+        internal async Task<TResponse> PostApiAsync<TResponse>(string apiName, IMessage body, MessageParser<TResponse> responseParser, RequestOptions? options = null) where TResponse : IMessage<TResponse>
+        {
+            var endpoint = RequestQueue.MezonApiPrefix + apiName;
+            var request = new ProtobufApiRequest(RestClient, "POST", endpoint, body.ToByteArray(), RequestOptions.CreateOrClone(options));
+            using var response = await SendInternalAsync("POST", endpoint, request).ConfigureAwait(false);
+            return responseParser.ParseFrom(response);
         }
 
         private async Task<Stream> SendInternalAsync(string method, string endpoint, ApiRequest request)

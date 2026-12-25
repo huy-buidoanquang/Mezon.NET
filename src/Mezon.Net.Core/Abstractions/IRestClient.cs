@@ -36,5 +36,12 @@ namespace Mezon.Net.Abstractions
         Task<HttpResponse> SendAsync(string method, string endpoint, CancellationToken cancelToken, bool headerOnly = false, IEnumerable<KeyValuePair<string, IEnumerable<string>>>? requestHeaders = null);
         Task<HttpResponse> SendAsync(string method, string endpoint, string json, CancellationToken cancelToken, bool headerOnly = false, IEnumerable<KeyValuePair<string, IEnumerable<string>>>? requestHeaders = null);
         Task<HttpResponse> SendAsync(string method, string endpoint, IReadOnlyDictionary<string, object> multipartParams, CancellationToken cancelToken, bool headerOnly = false, IEnumerable<KeyValuePair<string, IEnumerable<string>>>? requestHeaders = null);
+
+        /// <summary>
+        ///     Sends a protobuf body (<c>application/proto</c>). Messages that do not fit in one socket frame need it.
+        /// </summary>
+        /// <exception cref="NotSupportedException">This client does not implement protobuf bodies.</exception>
+        Task<HttpResponse> SendAsync(string method, string endpoint, byte[] protobuf, CancellationToken cancelToken, bool headerOnly = false, IEnumerable<KeyValuePair<string, IEnumerable<string>>>? requestHeaders = null)
+            => throw new NotSupportedException($"{GetType().Name} does not implement protobuf request bodies.");
     }
 }

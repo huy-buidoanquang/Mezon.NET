@@ -109,7 +109,7 @@ namespace Mezon.Net.Client
             }
         }
 
-        public async Task<HttpResponse> SendAsync(
+        public Task<HttpResponse> SendAsync(
             string method,
             string endpoint,
             string json,
@@ -117,9 +117,34 @@ namespace Mezon.Net.Client
             bool headerOnly = false,
             IEnumerable<KeyValuePair<string, IEnumerable<string>>>? requestHeaders = null)
         {
+            Check.NotNullOrEmpty(json, nameof(json));
+            return SendContentAsync(method, endpoint, new StringContent(json, Encoding.UTF8, "application/json"), cancelToken, headerOnly, requestHeaders);
+        }
+
+        public Task<HttpResponse> SendAsync(
+            string method,
+            string endpoint,
+            byte[] protobuf,
+            CancellationToken cancelToken = default,
+            bool headerOnly = false,
+            IEnumerable<KeyValuePair<string, IEnumerable<string>>>? requestHeaders = null)
+        {
+            Check.NotNull(protobuf, nameof(protobuf));
+            var content = new ByteArrayContent(protobuf);
+            content.Headers.ContentType = new MediaTypeHeaderValue("application/proto");
+            return SendContentAsync(method, endpoint, content, cancelToken, headerOnly, requestHeaders);
+        }
+
+        private async Task<HttpResponse> SendContentAsync(
+            string method,
+            string endpoint,
+            HttpContent content,
+            CancellationToken cancelToken,
+            bool headerOnly,
+            IEnumerable<KeyValuePair<string, IEnumerable<string>>>? requestHeaders)
+        {
             Check.NotNullOrEmpty(method, nameof(method));
             Check.NotNullOrEmpty(endpoint, nameof(endpoint));
-            Check.NotNullOrEmpty(json, nameof(json));
             if (!Uri.TryCreate(_baseUri, endpoint, out var uri))
             {
                 throw new InvalidOperationException("Invalid endpoint.");
@@ -135,7 +160,7 @@ namespace Mezon.Net.Client
                     }
                 }
 
-                restRequest.Content = new StringContent(json, Encoding.UTF8, "application/json");
+                restRequest.Content = content;
                 return await SendInternalAsync(restRequest, cancelToken, headerOnly).ConfigureAwait(false);
             }
         }

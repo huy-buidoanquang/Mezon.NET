@@ -2,6 +2,7 @@ using System;
 using System.IO;
 using System.Text;
 using System.Text.Json;
+using Mezon.Net.Client;
 
 namespace Mezon.Net.Sdk.Builders
 {
@@ -15,7 +16,7 @@ namespace Mezon.Net.Sdk.Builders
         public InteractiveBuilder(string? title = null)
         {
             _stream = new MemoryStream();
-            _writer = new Utf8JsonWriter(_stream);
+            _writer = new Utf8JsonWriter(_stream, MessageContentCodec.WriterOptions);
             _writer.WriteStartObject();
             if (!string.IsNullOrEmpty(title))
             {

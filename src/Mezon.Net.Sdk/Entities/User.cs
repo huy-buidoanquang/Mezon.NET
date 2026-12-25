@@ -61,7 +61,8 @@ namespace Mezon.Net.Sdk.Entities
                 mentions: mentions,
                 attachments: attachments,
                 references: references);
-            return await MessageSendHelper.SendAsync(_client.Engine, parameters, options).ConfigureAwait(false);
+            return await _client.SendQueue.EnqueueAsync(_dmChannelId, () =>
+                MessageSendHelper.SendAsync(_client.Engine, parameters, options)).ConfigureAwait(false);
         }
 
         public Task<ChannelMessageAckResponse> SendDMAsync(

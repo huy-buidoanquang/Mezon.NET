@@ -487,10 +487,10 @@ namespace Mezon.Net.Sdk
 
         public Task<ChannelMessageAckResponse> SendEphemeralMessageToBotAsync(
             SendEphemeralMessageParams message, RequestOptions? options = null)
-            => _engine.SendEphemeralMessageRtAsync(message, options);
+            => MessageSendHelper.SendEphemeralAsync(_engine, message, options);
 
         public Task UpdateChannelMessageAsync(ChannelMessageUpdateParams body, RequestOptions? options = null)
-            => _engine.UpdateChannelMessageAsync(body, options);
+            => MessageSendHelper.UpdateAsync(_engine, body, options);
 
         public Task DeleteChannelMessageAsync(ChannelMessageRemoveParams body, RequestOptions? options = null)
             => _engine.DeleteChannelMessageAsync(body, options);
