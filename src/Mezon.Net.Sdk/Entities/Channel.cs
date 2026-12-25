@@ -24,7 +24,7 @@ namespace Mezon.Net.Sdk.Entities
         }
 
         public long Id => _desc.ChannelId;
-        public long ClanId => _desc.ClanId;
+        public long ClanId => System.Math.Max(0, _desc.ClanId);
         public long ParentId => _desc.ParentId;
         public long CategoryId => _desc.CategoryId;
         public string? CategoryName => string.IsNullOrEmpty(_desc.CategoryName) ? null : _desc.CategoryName;

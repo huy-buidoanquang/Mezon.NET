@@ -22,6 +22,12 @@
 
 - An HTTP call no longer waits without an end while the bot keeps calling APIs over the socket: it goes out after three
   gaps, and a 429 is still retried.
+- Bots receive direct messages and group messages, and can answer them. The SDK did not join them after connecting, so
+  the bot heard nothing and `SendDMAsync` failed with "Must join channel before sending messages". **A bot that takes
+  commands now also gets the ones people send it in a direct message or a group.**
+- A message that the server refuses with that error is sent again once, after joining the channel.
+- `GetChannelAsync` works for direct messages and groups again. The server describes them with a negative clan id;
+  `Channel.ClanId` is 0 for them, as before.
 
 ## 2.4.0
 

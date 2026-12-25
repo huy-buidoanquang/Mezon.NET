@@ -1,5 +1,6 @@
 using System.Collections.Concurrent;
 using System.Net;
+using System.Net.Sockets;
 using System.Text;
 using Google.Protobuf;
 using Mezon.Net.Abstractions;
@@ -177,8 +178,11 @@ public sealed class HttpRateLimitAndRetryTests
     [Fact]
     public async Task Sends_a_protobuf_body_with_its_content_type()
     {
+        var probe = new TcpListener(IPAddress.Loopback, 0);
+        probe.Start();
+        var port = ((IPEndPoint)probe.LocalEndpoint).Port;
+        probe.Stop();
         using var listener = new HttpListener();
-        var port = new Random().Next(20000, 60000);
         listener.Prefixes.Add($"http://127.0.0.1:{port}/");
         listener.Start();
         using var client = new DefaultRestClient($"http://127.0.0.1:{port}");

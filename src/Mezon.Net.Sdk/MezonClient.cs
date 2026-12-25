@@ -257,6 +257,15 @@ namespace Mezon.Net.Sdk
 
             try
             {
+                await _engine.JoinClanChatRtAsync(new ClanJoinParams(0, isLastField: true)).ConfigureAwait(false);
+            }
+            catch (Exception ex)
+            {
+                await _logger.WarningAsync("Joining the direct messages failed; the bot does not receive any until the next connect.", ex).ConfigureAwait(false);
+            }
+
+            try
+            {
                 await SeedClanCacheAsync(cancellationToken).ConfigureAwait(false);
             }
             catch (Exception ex)
@@ -533,7 +542,7 @@ namespace Mezon.Net.Sdk
             var detail = await _engine.GetChannelDetailAsync(channelId).ConfigureAwait(false);
 
             // DM and group channels have no clan; clan 0 is never in ListClanDescs, so fetching it would throw.
-            var clan = detail.ClanId == 0
+            var clan = detail.ClanId <= 0
                 ? (Clans.TryGet(0, out var dmClan) ? dmClan : new Clan(this, new global::Mezon.Net.Internal.Api.ClanDesc()))
                 : await GetClanAsync(detail.ClanId, cancellationToken).ConfigureAwait(false);
             return new Channel(this, detail.Proto, clan);
@@ -549,7 +558,7 @@ namespace Mezon.Net.Sdk
 
             if (clan is null)
             {
-                var clanId = desc.ClanId;
+                var clanId = Math.Max(0, desc.ClanId);
                 if (!Clans.TryGet(clanId, out clan))
                 {
                     clan = new Clan(this, new global::Mezon.Net.Internal.Api.ClanDesc { ClanId = clanId });

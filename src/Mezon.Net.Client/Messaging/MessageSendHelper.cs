@@ -15,6 +15,8 @@ namespace Mezon.Net.Client.Messaging
 {
     internal static class MessageSendHelper
     {
+        private const string MustJoinChannel = "Must join channel before sending messages";
+
         internal static void Fill(ChannelMessageSend body, in SendChannelMessageParams message)
         {
             body.ClanId = message.ClanId;
@@ -305,7 +307,27 @@ namespace Mezon.Net.Client.Messaging
         private static bool FitsInFrame(Envelope envelope) => FrameLength(envelope) <= MezonTransportFrameCodec.MaxAbridgedSendFrameLen;
 
         private static async Task<ChannelMessageAckResponse> SendEnvelopeAsync(MezonClient client, Envelope envelope, RequestOptions? options)
-            => ToChannelMessageAckResponse(await client.ApiClient.SendRtAwaitAckAsync(envelope, options).ConfigureAwait(false));
+        {
+            try
+            {
+                return ToChannelMessageAckResponse(await client.ApiClient.SendRtAwaitAckAsync(envelope, options).ConfigureAwait(false));
+            }
+            catch (MezonApiException ex) when (envelope.ChannelMessageSend is not null && ex.Detail?.Contains(MustJoinChannel) == true)
+            {
+                var message = envelope.ChannelMessageSend;
+                var join = new ChannelJoin { ClanId = message.ClanId, ChannelId = message.ChannelId, ChannelType = ToChannelType(message.Mode), IsPublic = message.IsPublic };
+                await client.ApiClient.SendRtAwaitAckAsync(new Envelope { ChannelJoin = join }, options).ConfigureAwait(false);
+                return ToChannelMessageAckResponse(await client.ApiClient.SendRtAwaitAckAsync(envelope, options).ConfigureAwait(false));
+            }
+        }
+
+        private static int ToChannelType(int streamMode) => (ChannelStreamMode)streamMode switch
+        {
+            ChannelStreamMode.Dm => (int)ChannelType.Dm,
+            ChannelStreamMode.Group => (int)ChannelType.Group,
+            ChannelStreamMode.Thread => (int)ChannelType.Thread,
+            _ => (int)ChannelType.Channel,
+        };
 
         private static async Task<TResponse> PostAsync<TResponse>(MezonClient client, string apiName, IMessage body, MessageParser<TResponse> responseParser, RequestOptions? options) where TResponse : IMessage<TResponse>
         {

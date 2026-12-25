@@ -211,7 +211,7 @@ namespace Mezon.Net.Sdk
                 return Task.CompletedTask;
             }
 
-            var clanId = data.ClanId != 0 ? data.ClanId : channelDesc.ClanId;
+            var clanId = Math.Max(0, data.ClanId != 0 ? data.ClanId : channelDesc.ClanId);
             if (clanId != 0)
             {
                 EnsureClanStub(clanId);
